@@ -78,14 +78,17 @@ exponential backoff, set a `RetryPolicy`. When set, it applies to both the REST
 Retries cover rate-limit responses (HTTP 429 or gRPC `RESOURCE_EXHAUSTED`) and transient errors (HTTP 5xx or gRPC
 `UNAVAILABLE`). Other 4xx errors are never retried.
 
-- **REST**: 429 is always retried. 5xx and transport errors are retried only for idempotent methods (GET, PUT, and
-  DELETE), to avoid repeating a write. So POST calls, such as document and record operations, imports, `Embed`, and
-  `Rerank`, are retried only on 429. A `Retry-After` header sets the wait before the next attempt, capped at
-  `MaxDelay`.
+- **REST**: 429 is retried unless its reason is `MONTHLY_LIMIT_EXCEEDED`. 5xx and transport errors are retried only
+  for idempotent methods (GET, PUT, and DELETE), to avoid repeating a write. So POST calls, such as document and
+  record operations, imports, `Embed`, and `Rerank`, are retried only on 429. 501 is never retried. A
+  `Retry-After` header sets the wait before the next attempt, capped at `MaxDelay`. A data-plane 2xx response
+  whose `grpc-status` header reports an error is returned as a `PineconeError` without a retry, even when its code
+  maps to 503 or 429.
 - **gRPC**: Data-plane calls are retried on `RESOURCE_EXHAUSTED` and `UNAVAILABLE` for every method, including writes,
-  so a retried write may be applied twice. gRPC retries don't use `Retry-After`.
+  so a retried write may be applied twice. gRPC retries don't use `Retry-After` or the error's reason.
 
-A 429 can also mean your project has reached a monthly usage limit, which retrying won't fix. For details, see
+A 429 can also mean your project has reached a monthly usage limit, which retrying won't fix. REST calls return that
+error without retrying, with `PineconeError.Reason` set to `pinecone.ReasonMonthlyLimitExceeded`. For details, see
 [Rate limits](https://docs.pinecone.io/reference/api/database-limits/rate-limits).
 
 ```go

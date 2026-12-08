@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -304,6 +305,8 @@ func NewClientBase(in NewClientBaseParams) (*Client, error) {
 //		       log.Println("IndexConnection created successfully!")
 //	    }
 func (c *Client) Index(in NewIndexConnParams, dialOpts ...grpc.DialOption) (*IndexConnection, error) {
+	// Copy the caller's map so the API key added below isn't written into it.
+	in.AdditionalMetadata = maps.Clone(in.AdditionalMetadata)
 	if in.AdditionalMetadata == nil {
 		in.AdditionalMetadata = make(map[string]string)
 	}
@@ -494,7 +497,7 @@ func (c *Client) listIndexes(ctx context.Context) (*indexListResponse, error) {
 
 	var indexList indexListResponse
 	if err := json.NewDecoder(res.Body).Decode(&indexList); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to decode list indexes response: %w", err)
 	}
 	return &indexList, nil
 }
@@ -1733,7 +1736,7 @@ func (c *Client) listCollections(ctx context.Context) (*collectionListResponse, 
 
 	var collectionsResponse collectionListResponse
 	if err := json.NewDecoder(res.Body).Decode(&collectionsResponse); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to decode list collections response: %w", err)
 	}
 	return &collectionsResponse, nil
 }
@@ -2570,7 +2573,7 @@ func (i *InferenceService) Embed(ctx context.Context, in *EmbedRequest) (*EmbedR
 
 	res, err := i.client.Embed(ctx, &inference.EmbedParams{XPineconeApiVersion: gen.PineconeApiVersion}, req)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to embed: %w", err)
 	}
 	defer res.Body.Close()
 
@@ -2696,7 +2699,7 @@ func (i *InferenceService) Rerank(ctx context.Context, in *RerankRequest) (*Rera
 	}
 	res, err := i.client.Rerank(ctx, &inference.RerankParams{XPineconeApiVersion: gen.PineconeApiVersion}, req)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to rerank: %w", err)
 	}
 	defer res.Body.Close()
 	if !isSuccessStatus(res.StatusCode) {
@@ -3224,8 +3227,8 @@ type apiErrorResponse struct {
 	Error struct {
 		Code    string          `json:"code"`
 		Details json.RawMessage `json:"details,omitempty"`
-		Message string          `json:"message"`
-		Reason  *string         `json:"reason,omitempty"`
+		Message json.RawMessage `json:"message"`
+		Reason  json.RawMessage `json:"reason,omitempty"`
 	} `json:"error"`
 	Status int `json:"status"`
 }
@@ -3335,10 +3338,11 @@ func handleErrorResponseBody(response *http.Response, errMsgPrefix string) error
 	if json.Valid(resBodyBytes) {
 		errorResponse, err := decodeErrorResponse(resBodyBytes)
 		if err == nil {
-			errMap.Message = errorResponse.Error.Message
+			errMap.Message = jsonText(errorResponse.Error.Message)
 			errMap.ErrorCode = string(errorResponse.Error.Code)
-			if errorResponse.Error.Reason != nil {
-				errMap.Reason = *errorResponse.Error.Reason
+			var reason string
+			if json.Unmarshal(errorResponse.Error.Reason, &reason) == nil {
+				errMap.Reason = reason
 			}
 
 			// Details that aren't a JSON object are left out; the code and message are kept.
@@ -3355,6 +3359,12 @@ func handleErrorResponseBody(response *http.Response, errMsgPrefix string) error
 			var details []any
 			if json.Unmarshal(status.Details, &details) == nil && len(details) > 0 {
 				errMap.Details = details
+				if reason, metadata, ok := rpcStatusErrorInfo(details); ok {
+					errMap.Reason = reason
+					if metadata != nil {
+						errMap.details = &metadata
+					}
+				}
 			}
 		}
 	} else {
@@ -3364,11 +3374,60 @@ func handleErrorResponseBody(response *http.Response, errMsgPrefix string) error
 
 	errMap.Body = string(resBodyBytes)
 
-	if errMap.Message != "" {
-		errMap.Message = errMsgPrefix + errMap.Message
+	// A gRPC transcoder can report the error only in the grpc-status and grpc-message headers.
+	if code, ok := grpcStatusHeader(response.Header); ok {
+		if errMap.ErrorCode == "" {
+			errMap.ErrorCode = grpcCodeName(code)
+		}
+		if errMap.Message == "" {
+			errMap.Message = grpcMessageHeader(response.Header)
+		}
 	}
 
+	if errMap.Message == "" {
+		errMap.Message = strings.TrimSpace(fmt.Sprintf("%d %s", response.StatusCode, http.StatusText(response.StatusCode)))
+	}
+	errMap.Message = errMsgPrefix + errMap.Message
+
 	return formatError(errMap)
+}
+
+func jsonText(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return s
+	}
+	var buf bytes.Buffer
+	if json.Compact(&buf, raw) != nil || buf.String() == "null" {
+		return ""
+	}
+	return buf.String()
+}
+
+func rpcStatusErrorInfo(details []any) (string, map[string]any, bool) {
+	for _, d := range details {
+		info, ok := d.(map[string]any)
+		if !ok {
+			continue
+		}
+		typeURL, _ := info["@type"].(string)
+		if !strings.HasSuffix(typeURL, "google.rpc.ErrorInfo") {
+			continue
+		}
+		reason, _ := info["reason"].(string)
+		if reason == "" {
+			continue
+		}
+		metadata, _ := info["metadata"].(map[string]any)
+		if len(metadata) == 0 {
+			metadata = nil
+		}
+		return reason, metadata, true
+	}
+	return "", nil, false
 }
 
 // plainTextErrorExcerpt collapses whitespace runs in body to single spaces and cuts the result to
@@ -3446,10 +3505,8 @@ func buildDataClientBaseOptions(in NewClientBaseParams) []db_data_rest.ClientOpt
 		clientOptions = append(clientOptions, db_data_rest.WithRequestEditorFn(provider.Intercept))
 	}
 
-	// apply custom http client if provided
-	if in.RestClient != nil {
-		clientOptions = append(clientOptions, db_data_rest.WithHTTPClient(in.RestClient))
-	}
+	// The data plane sits behind a gRPC transcoder, which can report an error on a 2xx response.
+	clientOptions = append(clientOptions, db_data_rest.WithHTTPClient(newGRPCStatusDoer(in.RestClient)))
 
 	return clientOptions
 }

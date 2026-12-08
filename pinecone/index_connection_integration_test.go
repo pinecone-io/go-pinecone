@@ -193,7 +193,7 @@ func (ts *integrationTests) TestMetadataAppliedToRequests() {
 	)
 
 	require.NoError(ts.T(), err)
-	apiKeyHeader, ok := idxConn.additionalMetadata["api-key"]
+	apiKeyHeader, ok := idxConn.additionalMetadata()["api-key"]
 	require.True(ts.T(), ok, "Expected client to have an 'api-key' header")
 	require.Equal(ts.T(), apiKey, apiKeyHeader, "Expected 'api-key' header to equal %s", apiKey)
 	require.Equal(ts.T(), namespace, idxConn.namespace, "Expected idxConn to have namespace '%s', but got '%s'", namespace, idxConn.namespace)

@@ -3,6 +3,7 @@ package pinecone
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"math"
@@ -21,15 +22,17 @@ import (
 // disables retries. [AdminClient] has no RetryPolicy field; pass [NewRetryHTTPClient] as
 // [NewAdminClientParams].RestClient instead.
 //
-// For REST, 429 is always retried; 5xx and transport errors are retried only for idempotent methods
-// (GET, PUT, DELETE), to avoid duplicating non-idempotent operations. Calls that use POST, which
+// For REST, 429 is retried unless its reason is [ReasonMonthlyLimitExceeded]; 5xx and transport
+// errors are retried only for idempotent methods (GET, PUT, DELETE), to avoid duplicating
+// non-idempotent operations. 501 is never retried. Calls that use POST, which
 // includes document and record operations, imports, Embed, Rerank, and index creation, are
 // therefore retried only on 429. A Retry-After header on a retryable REST response replaces the
-// computed backoff, capped at MaxDelay.
+// computed backoff, capped at MaxDelay. A REST data-plane 2xx response that carries an error in its
+// grpc-status header is never retried, even when the SDK reports it as a 503 or 429.
 //
 // gRPC data-plane calls (upsert, query, fetch, update, delete, stats, and namespaces) are retried on
 // RESOURCE_EXHAUSTED and UNAVAILABLE regardless of method, so a retried write may be applied twice.
-// gRPC retries don't consult Retry-After.
+// gRPC retries don't consult Retry-After or the error's reason.
 type RetryPolicy struct {
 	// MaxRetries is the number of retries after the initial attempt. 0 disables retries.
 	MaxRetries int
@@ -156,12 +159,53 @@ func (t *retryTransport) shouldRetry(attempt int, method string, resp *http.Resp
 		return isIdempotent(method) // transport error: only safe to replay idempotent requests
 	}
 	if resp.StatusCode == http.StatusTooManyRequests {
-		return true // rate-limited: request was rejected, safe to retry
+		// A monthly limit won't reset before the retries run out.
+		return !isMonthlyLimitResponse(resp)
+	}
+	if resp.StatusCode == http.StatusNotImplemented {
+		return false // the server will answer every attempt the same way
 	}
 	if resp.StatusCode >= 500 {
 		return isIdempotent(method) // transient server error
 	}
 	return false
+}
+
+const maxRetryPeekBytes = 64 << 10
+
+// isMonthlyLimitResponse puts the bytes it reads back, so the caller still reads the whole body.
+func isMonthlyLimitResponse(resp *http.Response) bool {
+	if resp.Body == nil || resp.Body == http.NoBody {
+		return false
+	}
+	peek, err := io.ReadAll(io.LimitReader(resp.Body, maxRetryPeekBytes))
+	resp.Body = struct {
+		io.Reader
+		io.Closer
+	}{io.MultiReader(bytes.NewReader(peek), resp.Body), resp.Body}
+	if err != nil {
+		return false
+	}
+	return errorBodyReason(peek) == ReasonMonthlyLimitExceeded
+}
+
+func errorBodyReason(body []byte) string {
+	var errorResponse struct {
+		Error struct {
+			Reason string `json:"reason"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(body, &errorResponse) == nil && errorResponse.Error.Reason != "" {
+		return errorResponse.Error.Reason
+	}
+	if status, ok := decodeRpcStatus(body); ok {
+		var details []any
+		if json.Unmarshal(status.Details, &details) == nil {
+			reason, _, _ := rpcStatusErrorInfo(details)
+			return reason
+		}
+	}
+	return ""
 }
 
 // isIdempotent reports whether an HTTP method is safe to retry after the server may

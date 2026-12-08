@@ -38,7 +38,7 @@ func TestNewIndexConnectionUnit(t *testing.T) {
 		sourceTag:          sourceTag})
 
 	require.NoError(t, err)
-	apiKeyHeader, ok := idxConn.additionalMetadata["api-key"]
+	apiKeyHeader, ok := idxConn.additionalMetadata()["api-key"]
 	require.True(t, ok, "Expected client to have an 'api-key' header")
 	require.Equal(t, apiKey, apiKeyHeader, "Expected 'api-key' header to equal %s", apiKey)
 	require.Empty(t, idxConn.namespace, "Expected idxConn to have empty namespace, but got '%s'", idxConn.namespace)
@@ -59,7 +59,7 @@ func TestNewIndexConnectionNamespaceUnit(t *testing.T) {
 		sourceTag:          sourceTag})
 
 	require.NoError(t, err)
-	apiKeyHeader, ok := idxConn.additionalMetadata["api-key"]
+	apiKeyHeader, ok := idxConn.additionalMetadata()["api-key"]
 	require.True(t, ok, "Expected client to have an 'api-key' header")
 	require.Equal(t, apiKey, apiKeyHeader, "Expected 'api-key' header to equal %s", apiKey)
 	require.Equal(t, namespace, idxConn.namespace, "Expected idxConn to have namespace '%s', but got '%s'", namespace, idxConn.namespace)
@@ -699,7 +699,7 @@ func TestAkCtxUnit(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			idx := &IndexConnection{additionalMetadata: tt.additionalMetadata}
+			idx := &IndexConnection{additionalMetadata: metadataFunc(tt.additionalMetadata)}
 			ctx := context.Background()
 
 			// Add initial metadata to the context if provided

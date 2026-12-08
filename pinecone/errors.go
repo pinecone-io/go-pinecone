@@ -24,8 +24,9 @@ type PineconeError struct {
 	ErrorCode string
 	// Reason is the exact cause of the error, such as "TOO_MANY_DOCUMENTS", when the API names one.
 	// Only some errors set it, and only on API version 2026-10 and later. Each reason belongs to one
-	// ErrorCode. New reasons may be added: treat a value you don't recognize as if Reason were
-	// empty, and act on ErrorCode.
+	// ErrorCode. For a body in the google.rpc.Status shape, such as a bulk import error, it's the
+	// reason of the first google.rpc.ErrorInfo in the body's details. New reasons may be added:
+	// treat a value you don't recognize as if Reason were empty, and act on ErrorCode.
 	Reason string
 	// Message is the error message from the response body, prefixed with the operation that
 	// failed. When the body isn't JSON, such as the plain-text body the API sends for a request it
@@ -33,12 +34,15 @@ type PineconeError struct {
 	// whitespace become single spaces, and when the collapsed text is longer than 512 bytes it is
 	// cut at 512 bytes on a UTF-8 boundary and ends with "…". ErrorCode and Reason are then empty,
 	// and Msg holds the full body.
-	// Message is empty when the body is empty, or is JSON that isn't an API error response.
+	// When the body has no message, such as an empty body or JSON that isn't an API error response,
+	// Message is the operation followed by the HTTP status, such as
+	// "failed to list indexes: 503 Service Unavailable". A message that isn't a JSON string is kept
+	// as its JSON text.
 	Message string
 	// Msg holds a JSON-encoded summary of the response: the status code, the raw body, and the
 	// error code, reason, message, and details decoded from the body when available. Details is
 	// JSON: an object for an API error response, left out when the body's details aren't an
-	// object, or the list of details of a bulk import error.
+	// object, or the list of details of a google.rpc.Status body, such as a bulk import error.
 	Msg error
 
 	// details is a pointer so that PineconeError stays comparable with ==.
@@ -150,9 +154,11 @@ func detailInt(d map[string]any, key string) *int {
 }
 
 // Details returns a copy of the machine-readable facts about the error, keyed as its Reason
-// documents, or nil when the response has none or its details aren't a JSON object. Values are decoded as with encoding/json: strings,
-// float64 numbers, booleans, or nested map[string]any and []any values. The API never sends null;
-// a key with no value is left out. Ignore keys you don't recognize, since more may be added.
+// documents, or nil when the response has none or its details aren't a JSON object. For a body in
+// the google.rpc.Status shape, it's the metadata of the google.rpc.ErrorInfo that sets Reason, or
+// nil when no ErrorInfo sets it. Values are decoded as with encoding/json: strings, float64
+// numbers, booleans, or nested map[string]any and []any values. The API never sends null; a key
+// with no value is left out. Ignore keys you don't recognize, since more may be added.
 func (pe *PineconeError) Details() map[string]any {
 	if pe == nil || pe.details == nil {
 		return nil
