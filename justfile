@@ -25,6 +25,9 @@ test:
 test-unit:
     go test -v ./pinecone
 
+lint:
+    go test -count=1 ./internal/lint
+
 test-actions:
   node --test .github/actions/*/*.test.js
 

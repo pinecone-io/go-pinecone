@@ -390,7 +390,7 @@ func TestCreateIndexSchemaValidationUnit(t *testing.T) {
 		},
 		Deployment: &IndexDeployment{Pod: &PodDeployment{Environment: "us-east1-gcp", PodType: "p1.x1"}},
 	})
-	require.ErrorContains(t, err, "creating pod-based indexes is not supported by Pinecone API versions 2026-07 and later")
+	require.ErrorContains(t, err, "creating pod-based indexes is not supported by Pinecone API versions 2026-07 and later") // api-version-literal: ok (the version that removed this)
 }
 
 func TestLegacyCreateGuidedErrorsUnit(t *testing.T) {
@@ -401,17 +401,17 @@ func TestLegacyCreateGuidedErrorsUnit(t *testing.T) {
 	_, err := client.CreateServerlessIndex(ctx, &CreateServerlessIndexRequest{
 		Name: "x", Cloud: CloudAWS, Region: "us-east-1", Dimension: &dimension, SourceCollection: ptr("my-collection"),
 	})
-	require.ErrorContains(t, err, "SourceCollection is not supported by Pinecone API versions 2026-07 and later")
+	require.ErrorContains(t, err, "SourceCollection is not supported by Pinecone API versions 2026-07 and later") // api-version-literal: ok (the version that removed this)
 
 	_, err = client.CreateServerlessIndex(ctx, &CreateServerlessIndexRequest{
 		Name: "x", Cloud: CloudAWS, Region: "us-east-1", Dimension: &dimension, Schema: &MetadataSchema{},
 	})
-	require.ErrorContains(t, err, "Schema is not supported by Pinecone API versions 2026-07 and later")
+	require.ErrorContains(t, err, "Schema is not supported by Pinecone API versions 2026-07 and later") // api-version-literal: ok (the version that removed this)
 
 	_, err = client.CreateBYOCIndex(ctx, &CreateBYOCIndexRequest{
 		Name: "x", Environment: "e", Dimension: &dimension, Schema: &MetadataSchema{},
 	})
-	require.ErrorContains(t, err, "Schema is not supported by Pinecone API versions 2026-07 and later")
+	require.ErrorContains(t, err, "Schema is not supported by Pinecone API versions 2026-07 and later") // api-version-literal: ok (the version that removed this)
 }
 
 func TestConfigureIndexSchemaValidationUnit(t *testing.T) {
@@ -2493,14 +2493,14 @@ func Test_ConfigureIndex_ValidationErrors_Unit(t *testing.T) {
 			expectedError: "cannot configure PodType or Replicas on a non-pod index; these parameters are only supported for pod indexes. To change the read node replicas of a serverless or BYOC index, set ReadCapacity.Dedicated.Scaling",
 		},
 		{
-			name:           "Embed always errors under API versions 2026-07 and later",
+			name:           "Embed always errors under API versions 2026-07 and later", // api-version-literal: ok (the version that removed this)
 			deploymentJSON: managedDeploymentJSON,
 			configParams: ConfigureIndexParams{
 				Embed: &ConfigureIndexEmbed{
 					Model: ptr("multilingual-e5-large"),
 				},
 			},
-			expectedError: "Embed is not supported by Pinecone API versions 2026-07 and later: to update the read or write parameters of a legacy integrated index's embedding model, use Schema; to create a new index with integrated embedding, use CreateIndex with a StringField that sets Embed or SparseEmbed",
+			expectedError: "Embed is not supported by Pinecone API versions 2026-07 and later: to update the read or write parameters of a legacy integrated index's embedding model, use Schema; to create a new index with integrated embedding, use CreateIndex with a StringField that sets Embed or SparseEmbed", // api-version-literal: ok (the version that removed this)
 		},
 		{
 			name:           "BYOC index switching ReadCapacity to OnDemand should succeed",
@@ -2589,13 +2589,13 @@ func TestPineconeErrorTypedDetailsUnit(t *testing.T) {
 	}{
 		{
 			name: "incompatible resource with a minimum version",
-			body: `{"status": 412, "error": {"code": "FAILED_PRECONDITION", "reason": "RESOURCE_INCOMPATIBLE_WITH_API_VERSION", "message": "m", "details": {"api_version": "2026-10", "minimum_api_version": "2027-04"}}}`,
-			want: &ErrorDetails{APIVersion: ptr("2026-10"), MinimumAPIVersion: ptr("2027-04")},
+			body: `{"status": 412, "error": {"code": "FAILED_PRECONDITION", "reason": "RESOURCE_INCOMPATIBLE_WITH_API_VERSION", "message": "m", "details": {"api_version": "` + gen.PineconeApiVersion + `", "minimum_api_version": "` + testMinimumAPIVersion + `"}}}`,
+			want: &ErrorDetails{APIVersion: ptr(gen.PineconeApiVersion), MinimumAPIVersion: ptr(testMinimumAPIVersion)},
 		},
 		{
 			name: "incompatible resource with only a preview version",
-			body: `{"status": 412, "error": {"code": "FAILED_PRECONDITION", "reason": "RESOURCE_INCOMPATIBLE_WITH_API_VERSION", "message": "m", "details": {"api_version": "2026-10", "preview_api_version": "2027-07.alpha"}}}`,
-			want: &ErrorDetails{APIVersion: ptr("2026-10"), PreviewAPIVersion: ptr("2027-07.alpha")},
+			body: `{"status": 412, "error": {"code": "FAILED_PRECONDITION", "reason": "RESOURCE_INCOMPATIBLE_WITH_API_VERSION", "message": "m", "details": {"api_version": "` + gen.PineconeApiVersion + `", "preview_api_version": "` + testPreviewAPIVersion + `"}}}`,
+			want: &ErrorDetails{APIVersion: ptr(gen.PineconeApiVersion), PreviewAPIVersion: ptr(testPreviewAPIVersion)},
 		},
 		{
 			name: "too many documents",
@@ -2638,12 +2638,12 @@ func TestPineconeErrorDetailsOnNilErrorUnit(t *testing.T) {
 
 // The JSON in PineconeError.Msg must decode, with details as a JSON object rather than Go syntax.
 func TestPineconeErrorMsgDetailsAreJSONUnit(t *testing.T) {
-	err := handleErrorResponseBody(mockResponse(`{"status": 412, "error": {"code": "FAILED_PRECONDITION", "reason": "RESOURCE_INCOMPATIBLE_WITH_API_VERSION", "message": "m", "details": {"api_version": "2026-10", "preview_api_version": "2026-01.alpha", "nested": {"k": [1, "two"]}}}}`, http.StatusPreconditionFailed), "failed to describe index: ")
+	err := handleErrorResponseBody(mockResponse(`{"status": 412, "error": {"code": "FAILED_PRECONDITION", "reason": "RESOURCE_INCOMPATIBLE_WITH_API_VERSION", "message": "m", "details": {"api_version": "`+gen.PineconeApiVersion+`", "preview_api_version": "`+testPreviewAPIVersion+`", "nested": {"k": [1, "two"]}}}}`, http.StatusPreconditionFailed), "failed to describe index: ")
 	var m map[string]any
 	require.NoError(t, json.Unmarshal([]byte(err.Error()), &m))
 	assert.Equal(t, map[string]any{
-		"api_version":         "2026-10",
-		"preview_api_version": "2026-01.alpha",
+		"api_version":         gen.PineconeApiVersion,
+		"preview_api_version": testPreviewAPIVersion,
 		"nested":              map[string]any{"k": []any{float64(1), "two"}},
 	}, m["details"])
 }

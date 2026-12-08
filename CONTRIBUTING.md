@@ -44,6 +44,8 @@ with the submodule.
 
 `just test-unit` : Executes unit tests only for the pinecone package
 
+`just lint` : Fails on an API version such as `2026-10` anywhere in a string literal outside generated code, including inside JSON fixtures and messages; dates such as `2026-10-01` are not flagged. Use `gen.PineconeApiVersion` instead, or end the line with a `// api-version-literal: ok` comment that says why the literal is intentional
+
 `just gen` : Generates Go client code from the API definitions
 
 `just docs` : Generates Go docs and starts http server on localhost

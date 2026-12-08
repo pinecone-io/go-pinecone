@@ -193,7 +193,7 @@ func assertRequests(t *testing.T, got []wireRequest, want []wantRequest) {
 }
 
 func TestPineconeApiVersionUnit(t *testing.T) {
-	assert.Equal(t, "2026-10", gen.PineconeApiVersion)
+	assert.Equal(t, "2026-10", gen.PineconeApiVersion) // api-version-literal: ok (a version bump updates this pin on purpose)
 }
 
 // openResponseIndexJSON is an index whose schema has a field type this SDK doesn't know, whose
@@ -569,7 +569,7 @@ func TestControlPlaneWireUnit(t *testing.T) {
 						"_values": {"type": "dense_vector", "dimension": 3, "metric": "cosine", "quantization": "int8"},
 						"location": {"type": "geo_point", "precision": 7}}}}],
 				"pagination": null,
-				"incompatible_data": [{"backup_id": "bkp-2", "minimum_api_version": "2027-04", "preview_api_version": null, "message": "m"}]}`,
+				"incompatible_data": [{"backup_id": "bkp-2", "minimum_api_version": "` + testMinimumAPIVersion + `", "preview_api_version": null, "message": "m"}]}`,
 			call: func(t *testing.T, pc *Client) {
 				backups, err := pc.ListBackups(context.Background(), nil)
 				require.NoError(t, err)
@@ -580,7 +580,7 @@ func TestControlPlaneWireUnit(t *testing.T) {
 					"_values": {DenseVector: &DenseVectorField{Dimension: 3, Metric: IndexMetricCosine}},
 				}, backup.Schema.Fields)
 				assert.Equal(t, ptr(int32(3)), backup.Dimension)
-				assert.Equal(t, []*IncompatibleBackup{{BackupId: "bkp-2", MinimumAPIVersion: ptr("2027-04"), Message: "m"}}, backups.IncompatibleData)
+				assert.Equal(t, []*IncompatibleBackup{{BackupId: "bkp-2", MinimumAPIVersion: ptr(testMinimumAPIVersion), Message: "m"}}, backups.IncompatibleData)
 			},
 			want: []wantRequest{{method: http.MethodGet, path: "/backups"}},
 		},
@@ -1287,7 +1287,7 @@ func TestControlPlaneWireUnit(t *testing.T) {
 			name:   "ListIndexes and ListIncompatibleIndexes with a mixed list",
 			status: http.StatusOK,
 			response: `{"indexes": [` + indexModelFixture{name: "docs"}.JSON() + `],
-				"incompatible_indexes": [{"name": "docs-v2", "minimum_api_version": "2027-04", "preview_api_version": null, "message": "Index 'docs-v2' uses features that API version 2026-10 can't represent."}]}`,
+				"incompatible_indexes": [{"name": "docs-v2", "minimum_api_version": "` + testMinimumAPIVersion + `", "preview_api_version": null, "message": "Index 'docs-v2' uses features that API version ` + gen.PineconeApiVersion + ` can't represent."}]}`,
 			call: func(t *testing.T, pc *Client) {
 				indexes, err := pc.ListIndexes(context.Background())
 				require.NoError(t, err)
@@ -1299,8 +1299,8 @@ func TestControlPlaneWireUnit(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, []*IncompatibleIndex{{
 					Name:              "docs-v2",
-					MinimumAPIVersion: ptr("2027-04"),
-					Message:           "Index 'docs-v2' uses features that API version 2026-10 can't represent.",
+					MinimumAPIVersion: ptr(testMinimumAPIVersion),
+					Message:           "Index 'docs-v2' uses features that API version " + gen.PineconeApiVersion + " can't represent.",
 				}}, incompatible)
 			},
 			want: []wantRequest{
@@ -1314,9 +1314,9 @@ func TestControlPlaneWireUnit(t *testing.T) {
 			name:   "ListIncompatibleIndexes when every index is incompatible",
 			status: http.StatusOK,
 			response: `{"indexes": [], "incompatible_indexes": [
-				{"name": "ga", "minimum_api_version": "2027-04", "preview_api_version": null, "message": "m1"},
-				{"name": "preview", "minimum_api_version": null, "preview_api_version": "2027-07.alpha", "message": "m2"},
-				{"name": "both", "minimum_api_version": "2027-04", "preview_api_version": "2027-07.alpha", "message": "m3"},
+				{"name": "ga", "minimum_api_version": "` + testMinimumAPIVersion + `", "preview_api_version": null, "message": "m1"},
+				{"name": "preview", "minimum_api_version": null, "preview_api_version": "` + testPreviewAPIVersion + `", "message": "m2"},
+				{"name": "both", "minimum_api_version": "` + testMinimumAPIVersion + `", "preview_api_version": "` + testPreviewAPIVersion + `", "message": "m3"},
 				{"name": "neither", "minimum_api_version": null, "preview_api_version": null, "message": "m4"},
 				{"name": "absent", "message": "m5"}]}`,
 			call: func(t *testing.T, pc *Client) {
@@ -1327,9 +1327,9 @@ func TestControlPlaneWireUnit(t *testing.T) {
 				incompatible, err := pc.ListIncompatibleIndexes(context.Background())
 				require.NoError(t, err)
 				assert.Equal(t, []*IncompatibleIndex{
-					{Name: "ga", MinimumAPIVersion: ptr("2027-04"), Message: "m1"},
-					{Name: "preview", PreviewAPIVersion: ptr("2027-07.alpha"), Message: "m2"},
-					{Name: "both", MinimumAPIVersion: ptr("2027-04"), PreviewAPIVersion: ptr("2027-07.alpha"), Message: "m3"},
+					{Name: "ga", MinimumAPIVersion: ptr(testMinimumAPIVersion), Message: "m1"},
+					{Name: "preview", PreviewAPIVersion: ptr(testPreviewAPIVersion), Message: "m2"},
+					{Name: "both", MinimumAPIVersion: ptr(testMinimumAPIVersion), PreviewAPIVersion: ptr(testPreviewAPIVersion), Message: "m3"},
 					{Name: "neither", Message: "m4"},
 					{Name: "absent", Message: "m5"},
 				}, incompatible)
@@ -1378,11 +1378,11 @@ func TestControlPlaneWireUnit(t *testing.T) {
 			name:   "ListIncompatibleIndexes skips malformed and unnamed entries",
 			status: http.StatusOK,
 			response: `{"indexes": [],
-				"incompatible_indexes": [{"name": "bad", "minimum_api_version": 2027}, "docs-v3", null, {}, {"minimum_api_version": "2027-04", "preview_api_version": null}, {"name": "docs-v2", "minimum_api_version": "2027-04", "preview_api_version": null, "message": "m"}]}`,
+				"incompatible_indexes": [{"name": "bad", "minimum_api_version": 2027}, "docs-v3", null, {}, {"minimum_api_version": "` + testMinimumAPIVersion + `", "preview_api_version": null}, {"name": "docs-v2", "minimum_api_version": "` + testMinimumAPIVersion + `", "preview_api_version": null, "message": "m"}]}`,
 			call: func(t *testing.T, pc *Client) {
 				incompatible, err := pc.ListIncompatibleIndexes(context.Background())
 				require.NoError(t, err)
-				assert.Equal(t, []*IncompatibleIndex{{Name: "docs-v2", MinimumAPIVersion: ptr("2027-04"), Message: "m"}}, incompatible)
+				assert.Equal(t, []*IncompatibleIndex{{Name: "docs-v2", MinimumAPIVersion: ptr(testMinimumAPIVersion), Message: "m"}}, incompatible)
 			},
 			want: []wantRequest{{method: http.MethodGet, path: "/indexes"}},
 		},
@@ -1401,11 +1401,11 @@ func TestControlPlaneWireUnit(t *testing.T) {
 			name:   "DescribeIndex of an index only an early-access API version can describe",
 			status: http.StatusPreconditionFailed,
 			response: incompatible412JSON(incompatiblePreviewMessage,
-				map[string]any{"api_version": "2026-10", "preview_api_version": "2027-07.alpha"}),
+				map[string]any{"api_version": gen.PineconeApiVersion, "preview_api_version": testPreviewAPIVersion}),
 			call: func(t *testing.T, pc *Client) {
 				_, err := pc.DescribeIndex(context.Background(), "docs-preview")
 				requireIncompatibleError(t, err, incompatiblePreviewMessage,
-					map[string]any{"api_version": "2026-10", "preview_api_version": "2027-07.alpha"})
+					map[string]any{"api_version": gen.PineconeApiVersion, "preview_api_version": testPreviewAPIVersion})
 			},
 			want: []wantRequest{{method: http.MethodGet, path: "/indexes/docs-preview"}},
 		},
@@ -1413,10 +1413,10 @@ func TestControlPlaneWireUnit(t *testing.T) {
 			// No public API version can act on the index, so details has only the request's version.
 			name:     "DescribeIndex of an index no public API version can describe",
 			status:   http.StatusPreconditionFailed,
-			response: incompatible412JSON(incompatibleNoPublicMessage, map[string]any{"api_version": "2026-10"}),
+			response: incompatible412JSON(incompatibleNoPublicMessage, map[string]any{"api_version": gen.PineconeApiVersion}),
 			call: func(t *testing.T, pc *Client) {
 				_, err := pc.DescribeIndex(context.Background(), "docs-next")
-				requireIncompatibleError(t, err, incompatibleNoPublicMessage, map[string]any{"api_version": "2026-10"})
+				requireIncompatibleError(t, err, incompatibleNoPublicMessage, map[string]any{"api_version": gen.PineconeApiVersion})
 			},
 			want: []wantRequest{{method: http.MethodGet, path: "/indexes/docs-next"}},
 		},
@@ -1473,8 +1473,8 @@ func TestControlPlaneWireUnit(t *testing.T) {
 			name:   "ListCollections and ListIncompatibleCollections with a mixed list",
 			status: http.StatusOK,
 			response: `{"collections": [{"name": "small-collection", "status": "Ready", "environment": "us-east1-gcp"}],
-				"incompatible_collections": [{"name": "archive-2025", "minimum_api_version": "2027-04", "preview_api_version": null, "message": "Collection 'archive-2025' uses features that API version 2026-10 can't represent."},
-					{"name": "archive-preview", "minimum_api_version": null, "preview_api_version": "2027-07.alpha", "message": "m2"}]}`,
+				"incompatible_collections": [{"name": "archive-2025", "minimum_api_version": "` + testMinimumAPIVersion + `", "preview_api_version": null, "message": "Collection 'archive-2025' uses features that API version ` + gen.PineconeApiVersion + ` can't represent."},
+					{"name": "archive-preview", "minimum_api_version": null, "preview_api_version": "` + testPreviewAPIVersion + `", "message": "m2"}]}`,
 			call: func(t *testing.T, pc *Client) {
 				collections, err := pc.ListCollections(context.Background())
 				require.NoError(t, err)
@@ -1485,11 +1485,11 @@ func TestControlPlaneWireUnit(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, []*IncompatibleCollection{{
 					Name:              "archive-2025",
-					MinimumAPIVersion: ptr("2027-04"),
-					Message:           "Collection 'archive-2025' uses features that API version 2026-10 can't represent.",
+					MinimumAPIVersion: ptr(testMinimumAPIVersion),
+					Message:           "Collection 'archive-2025' uses features that API version " + gen.PineconeApiVersion + " can't represent.",
 				}, {
 					Name:              "archive-preview",
-					PreviewAPIVersion: ptr("2027-07.alpha"),
+					PreviewAPIVersion: ptr(testPreviewAPIVersion),
 					Message:           "m2",
 				}}, incompatible)
 			},
@@ -1531,11 +1531,11 @@ func TestControlPlaneWireUnit(t *testing.T) {
 			name:   "ListIncompatibleCollections skips malformed and unnamed entries",
 			status: http.StatusOK,
 			response: `{"collections": [],
-				"incompatible_collections": [{"name": "bad", "minimum_api_version": 2027}, "archive-2024", null, {}, {"name": "archive-2025", "minimum_api_version": "2027-04", "preview_api_version": null, "message": "m"}]}`,
+				"incompatible_collections": [{"name": "bad", "minimum_api_version": 2027}, "archive-2024", null, {}, {"name": "archive-2025", "minimum_api_version": "` + testMinimumAPIVersion + `", "preview_api_version": null, "message": "m"}]}`,
 			call: func(t *testing.T, pc *Client) {
 				incompatible, err := pc.ListIncompatibleCollections(context.Background())
 				require.NoError(t, err)
-				assert.Equal(t, []*IncompatibleCollection{{Name: "archive-2025", MinimumAPIVersion: ptr("2027-04"), Message: "m"}}, incompatible)
+				assert.Equal(t, []*IncompatibleCollection{{Name: "archive-2025", MinimumAPIVersion: ptr(testMinimumAPIVersion), Message: "m"}}, incompatible)
 			},
 			want: []wantRequest{{method: http.MethodGet, path: "/collections"}},
 		},
@@ -1557,8 +1557,8 @@ func TestControlPlaneWireUnit(t *testing.T) {
 			response: `{"data": [{"backup_id": "bkp-1", "source_index_name": "docs", "source_index_id": "idx-1", "status": "Ready", "cloud": "aws", "region": "us-east-1"}],
 				"pagination": {"next": "dG9rZW4="},
 				"incompatible_data": [
-					{"backup_id": "bkp-2", "minimum_api_version": "2027-04", "preview_api_version": null, "message": "m1"},
-					{"backup_id": "bkp-3", "minimum_api_version": null, "preview_api_version": "2027-07.alpha", "message": "m2"}]}`,
+					{"backup_id": "bkp-2", "minimum_api_version": "` + testMinimumAPIVersion + `", "preview_api_version": null, "message": "m1"},
+					{"backup_id": "bkp-3", "minimum_api_version": null, "preview_api_version": "` + testPreviewAPIVersion + `", "message": "m2"}]}`,
 			call: func(t *testing.T, pc *Client) {
 				backups, err := pc.ListBackups(context.Background(), &ListBackupsParams{Limit: ptr(3)})
 				require.NoError(t, err)
@@ -1567,8 +1567,8 @@ func TestControlPlaneWireUnit(t *testing.T) {
 				require.NotNil(t, backups.Pagination)
 				assert.Equal(t, "dG9rZW4=", backups.Pagination.Next)
 				assert.Equal(t, []*IncompatibleBackup{
-					{BackupId: "bkp-2", MinimumAPIVersion: ptr("2027-04"), Message: "m1"},
-					{BackupId: "bkp-3", PreviewAPIVersion: ptr("2027-07.alpha"), Message: "m2"},
+					{BackupId: "bkp-2", MinimumAPIVersion: ptr(testMinimumAPIVersion), Message: "m1"},
+					{BackupId: "bkp-3", PreviewAPIVersion: ptr(testPreviewAPIVersion), Message: "m2"},
 				}, backups.IncompatibleData)
 			},
 			want: []wantRequest{{method: http.MethodGet, path: "/backups", query: "limit=3"}},
@@ -1577,12 +1577,12 @@ func TestControlPlaneWireUnit(t *testing.T) {
 			name:   "ListBackups for an index with an incompatible backup",
 			status: http.StatusOK,
 			response: `{"data": [],
-				"incompatible_data": [{"backup_id": "bkp-2", "minimum_api_version": "2027-04", "preview_api_version": null, "message": "m1"}]}`,
+				"incompatible_data": [{"backup_id": "bkp-2", "minimum_api_version": "` + testMinimumAPIVersion + `", "preview_api_version": null, "message": "m1"}]}`,
 			call: func(t *testing.T, pc *Client) {
 				backups, err := pc.ListBackups(context.Background(), &ListBackupsParams{IndexName: ptr("docs")})
 				require.NoError(t, err)
 				assert.Empty(t, backups.Data)
-				assert.Equal(t, []*IncompatibleBackup{{BackupId: "bkp-2", MinimumAPIVersion: ptr("2027-04"), Message: "m1"}}, backups.IncompatibleData)
+				assert.Equal(t, []*IncompatibleBackup{{BackupId: "bkp-2", MinimumAPIVersion: ptr(testMinimumAPIVersion), Message: "m1"}}, backups.IncompatibleData)
 			},
 			want: []wantRequest{{method: http.MethodGet, path: "/indexes/docs/backups"}},
 		},
@@ -1591,16 +1591,16 @@ func TestControlPlaneWireUnit(t *testing.T) {
 			name:   "ListBackups and ListRestoreJobs fall back to the pre-rename keys",
 			status: http.StatusOK,
 			response: `{"data": [], "pagination": null,
-				"incompatible_backups": [{"backup_id": "b", "minimum_api_version": "2027-04", "preview_api_version": null, "message": "m"}],
-				"incompatible_restore_jobs": [{"restore_job_id": "r", "minimum_api_version": "2027-04", "preview_api_version": null, "message": "m"}]}`,
+				"incompatible_backups": [{"backup_id": "b", "minimum_api_version": "` + testMinimumAPIVersion + `", "preview_api_version": null, "message": "m"}],
+				"incompatible_restore_jobs": [{"restore_job_id": "r", "minimum_api_version": "` + testMinimumAPIVersion + `", "preview_api_version": null, "message": "m"}]}`,
 			call: func(t *testing.T, pc *Client) {
 				backups, err := pc.ListBackups(context.Background(), nil)
 				require.NoError(t, err)
-				assert.Equal(t, []*IncompatibleBackup{{BackupId: "b", MinimumAPIVersion: ptr("2027-04"), Message: "m"}}, backups.IncompatibleData)
+				assert.Equal(t, []*IncompatibleBackup{{BackupId: "b", MinimumAPIVersion: ptr(testMinimumAPIVersion), Message: "m"}}, backups.IncompatibleData)
 
 				jobs, err := pc.ListRestoreJobs(context.Background(), nil)
 				require.NoError(t, err)
-				assert.Equal(t, []*IncompatibleRestoreJob{{RestoreJobId: "r", MinimumAPIVersion: ptr("2027-04"), Message: "m"}}, jobs.IncompatibleData)
+				assert.Equal(t, []*IncompatibleRestoreJob{{RestoreJobId: "r", MinimumAPIVersion: ptr(testMinimumAPIVersion), Message: "m"}}, jobs.IncompatibleData)
 			},
 			want: []wantRequest{{method: http.MethodGet, path: "/backups"}, {method: http.MethodGet, path: "/restore-jobs"}},
 		},
@@ -1608,12 +1608,12 @@ func TestControlPlaneWireUnit(t *testing.T) {
 			name:   "ListBackups prefers incompatible_data over the pre-rename key",
 			status: http.StatusOK,
 			response: `{"data": [], "pagination": null,
-				"incompatible_data": [{"backup_id": "new", "minimum_api_version": "2027-04", "preview_api_version": null, "message": "m"}],
-				"incompatible_backups": [{"backup_id": "old", "minimum_api_version": "2027-04", "preview_api_version": null, "message": "m"}]}`,
+				"incompatible_data": [{"backup_id": "new", "minimum_api_version": "` + testMinimumAPIVersion + `", "preview_api_version": null, "message": "m"}],
+				"incompatible_backups": [{"backup_id": "old", "minimum_api_version": "` + testMinimumAPIVersion + `", "preview_api_version": null, "message": "m"}]}`,
 			call: func(t *testing.T, pc *Client) {
 				backups, err := pc.ListBackups(context.Background(), nil)
 				require.NoError(t, err)
-				assert.Equal(t, []*IncompatibleBackup{{BackupId: "new", MinimumAPIVersion: ptr("2027-04"), Message: "m"}}, backups.IncompatibleData)
+				assert.Equal(t, []*IncompatibleBackup{{BackupId: "new", MinimumAPIVersion: ptr(testMinimumAPIVersion), Message: "m"}}, backups.IncompatibleData)
 			},
 			want: []wantRequest{{method: http.MethodGet, path: "/backups"}},
 		},
@@ -1636,12 +1636,12 @@ func TestControlPlaneWireUnit(t *testing.T) {
 			name:   "ListBackups tolerates malformed incompatible_data entries",
 			status: http.StatusOK,
 			response: `{"data": [{"backup_id": "bkp-1", "source_index_name": "docs", "source_index_id": "idx-1", "status": "Ready", "cloud": "aws", "region": "us-east-1"}],
-				"incompatible_data": [{"backup_id": "bkp-2", "minimum_api_version": 2027, "message": "m1"}, "bkp-3", null, {}, {"backup_id": "bkp-4", "minimum_api_version": "2027-04", "preview_api_version": null, "message": "m2"}]}`,
+				"incompatible_data": [{"backup_id": "bkp-2", "minimum_api_version": 2027, "message": "m1"}, "bkp-3", null, {}, {"backup_id": "bkp-4", "minimum_api_version": "` + testMinimumAPIVersion + `", "preview_api_version": null, "message": "m2"}]}`,
 			call: func(t *testing.T, pc *Client) {
 				backups, err := pc.ListBackups(context.Background(), nil)
 				require.NoError(t, err)
 				require.Len(t, backups.Data, 1)
-				assert.Equal(t, []*IncompatibleBackup{{BackupId: "bkp-4", MinimumAPIVersion: ptr("2027-04"), Message: "m2"}}, backups.IncompatibleData)
+				assert.Equal(t, []*IncompatibleBackup{{BackupId: "bkp-4", MinimumAPIVersion: ptr(testMinimumAPIVersion), Message: "m2"}}, backups.IncompatibleData)
 			},
 			want: []wantRequest{{method: http.MethodGet, path: "/backups"}},
 		},
@@ -1681,8 +1681,8 @@ func TestControlPlaneWireUnit(t *testing.T) {
 			status: http.StatusOK,
 			response: `{"data": [{"restore_job_id": "rj-1", "backup_id": "bkp-1", "target_index_name": "docs", "target_index_id": "idx-1", "status": "Completed", "created_at": "2026-03-15T10:30:00Z", "percent_complete": 100}],
 				"pagination": {"next": "dG9rZW4="},
-				"incompatible_data": [{"restore_job_id": "rj-2", "minimum_api_version": "2027-04", "preview_api_version": null, "message": "m1"},
-					{"restore_job_id": "rj-3", "minimum_api_version": null, "preview_api_version": "2027-07.alpha", "message": "m2"}]}`,
+				"incompatible_data": [{"restore_job_id": "rj-2", "minimum_api_version": "` + testMinimumAPIVersion + `", "preview_api_version": null, "message": "m1"},
+					{"restore_job_id": "rj-3", "minimum_api_version": null, "preview_api_version": "` + testPreviewAPIVersion + `", "message": "m2"}]}`,
 			call: func(t *testing.T, pc *Client) {
 				jobs, err := pc.ListRestoreJobs(context.Background(), &ListRestoreJobsParams{Limit: ptr(2)})
 				require.NoError(t, err)
@@ -1691,8 +1691,8 @@ func TestControlPlaneWireUnit(t *testing.T) {
 				require.NotNil(t, jobs.Pagination)
 				assert.Equal(t, "dG9rZW4=", jobs.Pagination.Next)
 				assert.Equal(t, []*IncompatibleRestoreJob{
-					{RestoreJobId: "rj-2", MinimumAPIVersion: ptr("2027-04"), Message: "m1"},
-					{RestoreJobId: "rj-3", PreviewAPIVersion: ptr("2027-07.alpha"), Message: "m2"},
+					{RestoreJobId: "rj-2", MinimumAPIVersion: ptr(testMinimumAPIVersion), Message: "m1"},
+					{RestoreJobId: "rj-3", PreviewAPIVersion: ptr(testPreviewAPIVersion), Message: "m2"},
 				}, jobs.IncompatibleData)
 			},
 			want: []wantRequest{{method: http.MethodGet, path: "/restore-jobs", query: "limit=2"}},
@@ -1701,12 +1701,12 @@ func TestControlPlaneWireUnit(t *testing.T) {
 			name:   "ListRestoreJobs tolerates a malformed incompatible_data",
 			status: http.StatusOK,
 			response: `{"data": [{"restore_job_id": "rj-1", "backup_id": "bkp-1", "target_index_name": "docs", "target_index_id": "idx-1", "status": "Completed", "created_at": "2026-03-15T10:30:00Z", "percent_complete": 100}],
-				"incompatible_data": [{"restore_job_id": 7}, null, {"minimum_api_version": "2027-04", "preview_api_version": null}, {"restore_job_id": "rj-3", "minimum_api_version": "2027-04", "preview_api_version": null, "message": "m2"}]}`,
+				"incompatible_data": [{"restore_job_id": 7}, null, {"minimum_api_version": "` + testMinimumAPIVersion + `", "preview_api_version": null}, {"restore_job_id": "rj-3", "minimum_api_version": "` + testMinimumAPIVersion + `", "preview_api_version": null, "message": "m2"}]}`,
 			call: func(t *testing.T, pc *Client) {
 				jobs, err := pc.ListRestoreJobs(context.Background(), nil)
 				require.NoError(t, err)
 				require.Len(t, jobs.Data, 1)
-				assert.Equal(t, []*IncompatibleRestoreJob{{RestoreJobId: "rj-3", MinimumAPIVersion: ptr("2027-04"), Message: "m2"}}, jobs.IncompatibleData)
+				assert.Equal(t, []*IncompatibleRestoreJob{{RestoreJobId: "rj-3", MinimumAPIVersion: ptr(testMinimumAPIVersion), Message: "m2"}}, jobs.IncompatibleData)
 			},
 			want: []wantRequest{{method: http.MethodGet, path: "/restore-jobs"}},
 		},
@@ -1779,26 +1779,26 @@ func TestControlPlaneWireUnit(t *testing.T) {
 			name:   "Incompatible entries with fields the SDK doesn't know",
 			status: http.StatusOK,
 			response: `{"indexes": [], "collections": [], "data": [],
-				"incompatible_indexes": [{"name": "i", "minimum_api_version": "2027-04", "preview_api_version": null, "docs_url": "https://docs.pinecone.io", "message": "m"}],
-				"incompatible_collections": [{"name": "c", "minimum_api_version": "2027-04", "preview_api_version": null, "docs_url": "https://docs.pinecone.io", "message": "m"}],
-				"incompatible_data": [{"backup_id": "b", "minimum_api_version": "2027-04", "preview_api_version": null, "docs_url": "https://docs.pinecone.io", "message": "m"},
-					{"restore_job_id": "r", "minimum_api_version": "2027-04", "preview_api_version": null, "docs_url": "https://docs.pinecone.io", "message": "m"}]}`,
+				"incompatible_indexes": [{"name": "i", "minimum_api_version": "` + testMinimumAPIVersion + `", "preview_api_version": null, "docs_url": "https://docs.pinecone.io", "message": "m"}],
+				"incompatible_collections": [{"name": "c", "minimum_api_version": "` + testMinimumAPIVersion + `", "preview_api_version": null, "docs_url": "https://docs.pinecone.io", "message": "m"}],
+				"incompatible_data": [{"backup_id": "b", "minimum_api_version": "` + testMinimumAPIVersion + `", "preview_api_version": null, "docs_url": "https://docs.pinecone.io", "message": "m"},
+					{"restore_job_id": "r", "minimum_api_version": "` + testMinimumAPIVersion + `", "preview_api_version": null, "docs_url": "https://docs.pinecone.io", "message": "m"}]}`,
 			call: func(t *testing.T, pc *Client) {
 				indexes, err := pc.ListIncompatibleIndexes(context.Background())
 				require.NoError(t, err)
-				assert.Equal(t, []*IncompatibleIndex{{Name: "i", MinimumAPIVersion: ptr("2027-04"), Message: "m"}}, indexes)
+				assert.Equal(t, []*IncompatibleIndex{{Name: "i", MinimumAPIVersion: ptr(testMinimumAPIVersion), Message: "m"}}, indexes)
 
 				collections, err := pc.ListIncompatibleCollections(context.Background())
 				require.NoError(t, err)
-				assert.Equal(t, []*IncompatibleCollection{{Name: "c", MinimumAPIVersion: ptr("2027-04"), Message: "m"}}, collections)
+				assert.Equal(t, []*IncompatibleCollection{{Name: "c", MinimumAPIVersion: ptr(testMinimumAPIVersion), Message: "m"}}, collections)
 
 				backups, err := pc.ListBackups(context.Background(), nil)
 				require.NoError(t, err)
-				assert.Equal(t, []*IncompatibleBackup{{BackupId: "b", MinimumAPIVersion: ptr("2027-04"), Message: "m"}}, backups.IncompatibleData)
+				assert.Equal(t, []*IncompatibleBackup{{BackupId: "b", MinimumAPIVersion: ptr(testMinimumAPIVersion), Message: "m"}}, backups.IncompatibleData)
 
 				jobs, err := pc.ListRestoreJobs(context.Background(), nil)
 				require.NoError(t, err)
-				assert.Equal(t, []*IncompatibleRestoreJob{{RestoreJobId: "r", MinimumAPIVersion: ptr("2027-04"), Message: "m"}}, jobs.IncompatibleData)
+				assert.Equal(t, []*IncompatibleRestoreJob{{RestoreJobId: "r", MinimumAPIVersion: ptr(testMinimumAPIVersion), Message: "m"}}, jobs.IncompatibleData)
 			},
 			want: []wantRequest{
 				{method: http.MethodGet, path: "/indexes"},
@@ -2230,17 +2230,25 @@ func TestReadCapacityDeprecatedShardsWireIdenticalUnit(t *testing.T) {
 
 // Messages and details from the apis 4fcdbf87 412 examples, with this file's resource names.
 const (
-	incompatibleIndexMessage      = "Index 'docs-v2' uses features that API version 2026-10 can't represent. To view or configure it, upgrade to a Pinecone SDK that supports API version 2027-04 or later. If you call the API directly, set the X-Pinecone-Api-Version header to 2027-04 or later."
-	incompatibleCollectionMessage = "Collection 'archive-2025' uses features that API version 2026-10 can't represent. To view it, upgrade to a Pinecone SDK that supports API version 2027-04 or later. If you call the API directly, set the X-Pinecone-Api-Version header to 2027-04 or later."
-	incompatibleBackupMessage     = "Backup 'bkp-2' uses features that API version 2026-10 can't represent. To view or restore it, upgrade to a Pinecone SDK that supports API version 2027-04 or later. If you call the API directly, set the X-Pinecone-Api-Version header to 2027-04 or later."
-	incompatibleRestoreJobMessage = "Restore job 'rj-2' uses features that API version 2026-10 can't represent. To view it, upgrade to a Pinecone SDK that supports API version 2027-04 or later. If you call the API directly, set the X-Pinecone-Api-Version header to 2027-04 or later."
-	incompatiblePreviewMessage    = "Index 'docs-preview' uses features that API version 2026-10 can't represent; it is only available on the early-access API version 2027-07.alpha. To view or configure it, set the X-Pinecone-Api-Version header to 2027-07.alpha."
+	incompatibleIndexMessage      = "Index 'docs-v2' uses features that API version 2026-10 can't represent. To view or configure it, upgrade to a Pinecone SDK that supports API version 2027-04 or later. If you call the API directly, set the X-Pinecone-Api-Version header to 2027-04 or later." // api-version-literal: ok (quoted server text)
+	incompatibleCollectionMessage = "Collection 'archive-2025' uses features that API version 2026-10 can't represent. To view it, upgrade to a Pinecone SDK that supports API version 2027-04 or later. If you call the API directly, set the X-Pinecone-Api-Version header to 2027-04 or later."    // api-version-literal: ok (quoted server text)
+	incompatibleBackupMessage     = "Backup 'bkp-2' uses features that API version 2026-10 can't represent. To view or restore it, upgrade to a Pinecone SDK that supports API version 2027-04 or later. If you call the API directly, set the X-Pinecone-Api-Version header to 2027-04 or later."    // api-version-literal: ok (quoted server text)
+	incompatibleRestoreJobMessage = "Restore job 'rj-2' uses features that API version 2026-10 can't represent. To view it, upgrade to a Pinecone SDK that supports API version 2027-04 or later. If you call the API directly, set the X-Pinecone-Api-Version header to 2027-04 or later."           // api-version-literal: ok (quoted server text)
+	incompatiblePreviewMessage    = "Index 'docs-preview' uses features that API version 2026-10 can't represent; it is only available on the early-access API version 2027-07.alpha. To view or configure it, set the X-Pinecone-Api-Version header to 2027-07.alpha."                               // api-version-literal: ok (quoted server text)
 	incompatibleNoPublicMessage   = "Index 'docs-next' uses features that aren't available in any public API version yet. It can still be deleted."
 )
 
+// testMinimumAPIVersion is the later API version that the 412 and incompatible_* fixtures name as
+// the minimum that can act on a resource.
+const testMinimumAPIVersion = "2027-04" // api-version-literal: ok (a later version than the SDK's)
+
+// testPreviewAPIVersion is the early-access API version that the 412 and incompatible_* fixtures
+// name as the only version that can act on a resource.
+const testPreviewAPIVersion = "2027-07.alpha" // api-version-literal: ok (a later version than the SDK's)
+
 // incompatibleMinimumDetails are the 412 details when a generally available API version can act on
 // the resource. A version key with no value is left out, never null.
-var incompatibleMinimumDetails = map[string]any{"api_version": "2026-10", "minimum_api_version": "2027-04"}
+var incompatibleMinimumDetails = map[string]any{"api_version": gen.PineconeApiVersion, "minimum_api_version": testMinimumAPIVersion}
 
 var incompatibleIndex412JSON = incompatible412JSON(incompatibleIndexMessage, incompatibleMinimumDetails)
 
@@ -2766,10 +2774,10 @@ func TestRestDataPlaneErrorShapesUnit(t *testing.T) {
 // that isn't an array as an error instead of reading it as empty.
 func TestIncompatibleListKeysWireUnit(t *testing.T) {
 	backup := func(id string) string {
-		return fmt.Sprintf(`{"backup_id": %q, "minimum_api_version": "2027-04", "preview_api_version": null, "message": "m"}`, id)
+		return fmt.Sprintf(`{"backup_id": %q, "minimum_api_version": "`+testMinimumAPIVersion+`", "preview_api_version": null, "message": "m"}`, id)
 	}
 	job := func(id string) string {
-		return fmt.Sprintf(`{"restore_job_id": %q, "minimum_api_version": "2027-04", "preview_api_version": null, "message": "m"}`, id)
+		return fmt.Sprintf(`{"restore_job_id": %q, "minimum_api_version": "`+testMinimumAPIVersion+`", "preview_api_version": null, "message": "m"}`, id)
 	}
 	lists := []struct {
 		name     string

@@ -130,7 +130,7 @@ func toDbDeploymentRequest(deployment *IndexDeployment) (*db_control.IndexDeploy
 			return nil, err
 		}
 	case deployment.Pod != nil:
-		return nil, fmt.Errorf("creating pod-based indexes is not supported by Pinecone API versions 2026-07 and later; use a Managed or Byoc deployment instead. Existing pod-based indexes can still be used and scaled")
+		return nil, fmt.Errorf("creating pod-based indexes is not supported by Pinecone API versions 2026-07 and later; use a Managed or Byoc deployment instead. Existing pod-based indexes can still be used and scaled") // api-version-literal: ok (the version that removed this)
 	}
 	return &request, nil
 }

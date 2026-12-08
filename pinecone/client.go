@@ -784,10 +784,10 @@ func (c *Client) CreateServerlessIndex(ctx context.Context, in *CreateServerless
 	}
 
 	if in.SourceCollection != nil {
-		return nil, fmt.Errorf("SourceCollection is not supported by Pinecone API versions 2026-07 and later, which do not support creating an index from a collection; use CreateIndexFromBackup to restore a backup into a new index")
+		return nil, fmt.Errorf("SourceCollection is not supported by Pinecone API versions 2026-07 and later, which do not support creating an index from a collection; use CreateIndexFromBackup to restore a backup into a new index") // api-version-literal: ok (the version that removed this)
 	}
 	if in.Schema != nil {
-		return nil, fmt.Errorf("Schema is not supported by Pinecone API versions 2026-07 and later: metadata fields are indexed automatically when you upsert data, so they don't need to be declared")
+		return nil, fmt.Errorf("Schema is not supported by Pinecone API versions 2026-07 and later: metadata fields are indexed automatically when you upsert data, so they don't need to be declared") // api-version-literal: ok (the version that removed this)
 	}
 
 	vectorType, err := validateVectorType(in.VectorType, in.Dimension, in.Metric)
@@ -1158,7 +1158,7 @@ func (c *Client) CreateBYOCIndex(ctx context.Context, in *CreateBYOCIndexRequest
 	}
 
 	if in.Schema != nil {
-		return nil, fmt.Errorf("Schema is not supported by Pinecone API versions 2026-07 and later: metadata fields are indexed automatically when you upsert data, so they don't need to be declared")
+		return nil, fmt.Errorf("Schema is not supported by Pinecone API versions 2026-07 and later: metadata fields are indexed automatically when you upsert data, so they don't need to be declared") // api-version-literal: ok (the version that removed this)
 	}
 
 	deletionProtection := derefOrDefault(in.DeletionProtection, "disabled")
@@ -1522,7 +1522,7 @@ func (c *Client) ConfigureIndex(ctx context.Context, name string, in ConfigureIn
 		return nil, fmt.Errorf("must specify PodType, Replicas, DeletionProtection, ReadCapacity, Schema, or Tags when configuring an index")
 	}
 	if in.Embed != nil {
-		return nil, fmt.Errorf("Embed is not supported by Pinecone API versions 2026-07 and later: to update the read or write parameters of a legacy integrated index's embedding model, use Schema; to create a new index with integrated embedding, use CreateIndex with a StringField that sets Embed or SparseEmbed")
+		return nil, fmt.Errorf("Embed is not supported by Pinecone API versions 2026-07 and later: to update the read or write parameters of a legacy integrated index's embedding model, use Schema; to create a new index with integrated embedding, use CreateIndex with a StringField that sets Embed or SparseEmbed") // api-version-literal: ok (the version that removed this)
 	}
 	if in.Schema != nil && len(in.Schema.Fields) != 1 {
 		return nil, fmt.Errorf("Schema must contain exactly one field to update")

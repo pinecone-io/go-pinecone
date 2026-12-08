@@ -41,6 +41,7 @@ Three-plane design, each with its own client struct:
   - `db_data/rest/` — REST bindings for Data Plane
   - `inference/` — Inference API client
   - `admin/` — Admin API client
+- `internal/lint/` — Static checks over the module's source, run as Go tests (`just lint`); currently flags hardcoded API version literals
 - `internal/provider/` — Auth/header provider utilities
 - `internal/useragent/` — User-agent string construction
 - `internal/utils/` — Internal utility functions
@@ -74,6 +75,9 @@ just test-unit    # go test -v ./pinecone
 
 # Unit and integration tests (requires .env with credentials)
 just test         # go test -count=1 -v -tags integration ./pinecone
+
+# Static checks (no API version literals outside generated code); not run by test-unit
+just lint         # go test -count=1 ./internal/lint
 
 # Single test by name
 go test -v -run TestNameHere ./pinecone/...
@@ -118,6 +122,7 @@ just gen --update-pin   # move codegen/apis to the apis repo's latest main, then
 - **Context:** Always accept `context.Context` as the first parameter in functions that perform I/O or long-running operations.
 - **Testing:** Unit tests use `*testing.T` with `testify/assert` and `testify/require`. Unit tests live in untagged `*_test.go` files and run with a plain `go test`; existing names end with `Unit`, but new ones don't need to. Integration tests are methods on the `integrationTests` (or `adminIntegrationTests`) suite and live in `*_integration_test.go` files behind the `integration` build tag; run `go vet -tags integration,localServer ./...` to type-check them. Examples in `pinecone/example_test.go` have no `// Output:`, so they're compiled but never run.
 - **Generated code:** Never modify `internal/gen/` directly. Regenerate with `just gen`.
+- **API versions:** Don't hardcode an API version such as `2026-10` in a string literal, including inside JSON fixtures, headers, and messages; use `gen.PineconeApiVersion`. When a literal must stay (e.g. a server message naming a cutoff version), end the line with `// api-version-literal: ok` and a reason. `just lint` enforces this, and CI runs it.
 
 **Key patterns:**
 - `Client` instances named `pc` by convention in examples and tests
@@ -149,7 +154,7 @@ go mod tidy         # clean unused dependencies and update go.sum
 - Validate user input before API calls; return clear errors with context
 
 **Pre-commit:**
-- Run `go build ./...` and `go vet ./...` before committing
+- Run `go build ./...`, `go vet ./...`, and `just lint` before committing
 
 ## Development Workflows
 
