@@ -403,6 +403,18 @@ type IndexDeployment struct {
 	Pod *PodDeployment `json:"pod,omitempty"`
 	// Byoc is set for a BYOC index. See [ByocDeployment].
 	Byoc *ByocDeployment `json:"byoc,omitempty"`
+	// Unknown is set on responses for an index whose deployment type this SDK version doesn't know.
+	// See [UnknownDeployment]. Requests refuse it.
+	Unknown *UnknownDeployment `json:"unknown,omitempty"`
+}
+
+// UnknownDeployment is the deployment of an index whose deployment type is newer than this SDK
+// version. It keeps what the API sent, so the index is still reported.
+type UnknownDeployment struct {
+	// DeploymentType is the deployment type the API reported.
+	DeploymentType string `json:"deployment_type"`
+	// Raw is the deployment object exactly as the API sent it.
+	Raw json.RawMessage `json:"raw,omitempty"`
 }
 
 // ManagedDeployment is the deployment configuration for a serverless (managed) index. Environment
@@ -448,10 +460,12 @@ type Index struct {
 	Host string `json:"host"`
 	// Schema is the [IndexSchema] of the index, defining its typed fields.
 	Schema *IndexSchema `json:"schema,omitempty"`
-	// Deployment is the [IndexDeployment] of the index (managed, pod, or BYOC). Nil when the index's
-	// deployment type is one this SDK version doesn't know.
+	// Deployment is the [IndexDeployment] of the index (managed, pod, or BYOC). For a deployment
+	// type this SDK version doesn't know, only Deployment.Unknown is set.
 	Deployment *IndexDeployment `json:"deployment,omitempty"`
-	// ReadCapacity is the [ReadCapacity] configuration of the index, if any.
+	// ReadCapacity is the [ReadCapacity] configuration of the index. It's nil when the API reports
+	// none, such as for a pod-based index. For a read capacity mode this SDK version doesn't know,
+	// only ReadCapacity.Unknown is set.
 	ReadCapacity *ReadCapacity `json:"read_capacity,omitempty"`
 	// DeletionProtection is whether deletion protection is "enabled" or "disabled" for the index.
 	DeletionProtection DeletionProtection `json:"deletion_protection,omitempty"`
@@ -489,7 +503,8 @@ type Index struct {
 	// [StringField] Embed config in Schema instead.
 	Dimension *int32 `json:"dimension,omitempty"`
 	// Spec is the index's [IndexSpec]: a [PodSpec], [ServerlessSpec], or [BYOCSpec]. Nil when
-	// Deployment is nil.
+	// Deployment is nil or holds a deployment type this SDK version doesn't know, which has no
+	// IndexSpec equivalent; read Deployment.Unknown instead.
 	//
 	// Deprecated: Derived from Deployment for backward compatibility. Use Deployment instead.
 	Spec *IndexSpec `json:"spec,omitempty"`
@@ -633,12 +648,27 @@ type IncompatibleIndex struct {
 }
 
 // ReadCapacity represents the read capacity configuration returned from the API.
-// [ReadCapacity] is a tagged union which can have either [ReadCapacityOnDemand] or [ReadCapacityDedicated].
+// [ReadCapacity] is a tagged union: exactly one of [ReadCapacityOnDemand], [ReadCapacityDedicated],
+// or [ReadCapacityUnknown] is set.
 type ReadCapacity struct {
 	// OnDemand is set when the index uses OnDemand read capacity, with its current status.
 	OnDemand *ReadCapacityOnDemand `json:"on_demand,omitempty"`
 	// Dedicated is set when the index uses Dedicated read capacity, with its current status.
 	Dedicated *ReadCapacityDedicated `json:"dedicated,omitempty"`
+	// Unknown is set when the index uses a read capacity mode this SDK version doesn't know.
+	Unknown *ReadCapacityUnknown `json:"unknown,omitempty"`
+}
+
+// ReadCapacityUnknown is read capacity in a mode newer than this SDK version. It keeps what the
+// API sent, so the mode and status are still reported.
+type ReadCapacityUnknown struct {
+	// Mode is the read capacity mode the API reported.
+	Mode string `json:"mode"`
+	// Status is the current status of the read capacity configuration.
+	Status ReadCapacityStatus `json:"status"`
+	// Raw is the read capacity object exactly as the API sent it, including any configuration
+	// block for the mode.
+	Raw json.RawMessage `json:"raw,omitempty"`
 }
 
 // ReadCapacityOnDemand represents OnDemand read capacity mode with status information.
@@ -1756,6 +1786,9 @@ type APIKey struct {
 
 	// The roles assigned to the API key.
 	Roles []string `json:"roles"`
+
+	// The date and time when the API key was created, or nil when the API doesn't report it.
+	CreatedAt *time.Time `json:"created_at,omitempty"`
 }
 
 // APIKeyWithSecret represents an API key together with its secret value. The secret is returned only

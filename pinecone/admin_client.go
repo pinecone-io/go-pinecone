@@ -2127,6 +2127,7 @@ func toAPIKey(apiKey admin.APIKey) *APIKey {
 		Name:      apiKey.Name,
 		ProjectId: apiKey.ProjectId.String(),
 		Roles:     apiKey.Roles,
+		CreatedAt: apiKey.CreatedAt,
 	}
 }
 

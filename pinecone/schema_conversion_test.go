@@ -715,7 +715,10 @@ func TestToIndexDeploymentUnit(t *testing.T) {
 		{
 			name:       "unknown deployment type",
 			deployment: `{"deployment_type": "edge", "environment": "somewhere"}`,
-			expected:   nil,
+			expected: &IndexDeployment{Unknown: &UnknownDeployment{
+				DeploymentType: "edge",
+				Raw:            json.RawMessage(`{"deployment_type": "edge", "environment": "somewhere"}`),
+			}},
 		},
 		{
 			name:       "unknown properties are ignored",
@@ -729,7 +732,7 @@ func TestToIndexDeploymentUnit(t *testing.T) {
 			var deployment db_control.IndexDeployment
 			require.NoError(t, json.Unmarshal([]byte(tt.deployment), &deployment))
 
-			assert.Equal(t, tt.expected, toIndexDeployment(deployment))
+			assert.Equal(t, tt.expected, toIndexDeployment(deployment, json.RawMessage(tt.deployment)))
 		})
 	}
 }
@@ -848,7 +851,7 @@ func TestApplyIndexCompatFieldsUnit(t *testing.T) {
 	for _, tt := range vectorTests {
 		t.Run(tt.name, func(t *testing.T) {
 			index := &Index{Schema: &IndexSchema{Fields: tt.fields}}
-			applyIndexCompatFields(index)
+			applyIndexCompatFields(index, false)
 
 			assert.Equal(t, tt.expectedVectorType, index.VectorType)
 			assert.Equal(t, tt.expectedDimension, index.Dimension)
@@ -866,7 +869,7 @@ func TestApplyIndexCompatFieldsUnit(t *testing.T) {
 				ReadParameters: &map[string]interface{}{"input_type": "query"},
 			}},
 		}}}
-		applyIndexCompatFields(index)
+		applyIndexCompatFields(index, false)
 
 		require.NotNil(t, index.Embed)
 		assert.Equal(t, &IndexEmbed{
@@ -885,7 +888,7 @@ func TestApplyIndexCompatFieldsUnit(t *testing.T) {
 		index := &Index{Schema: &IndexSchema{Fields: map[string]IndexSchemaField{
 			"chunk_text": {SemanticText: &SemanticTextField{Model: "pinecone-sparse-english-v0", Metric: ptr(IndexMetricDotproduct)}},
 		}}}
-		applyIndexCompatFields(index)
+		applyIndexCompatFields(index, false)
 
 		require.NotNil(t, index.Embed)
 		assert.Equal(t, "sparse", index.VectorType)
@@ -895,7 +898,7 @@ func TestApplyIndexCompatFieldsUnit(t *testing.T) {
 
 	t.Run("nil schema and deployment leave everything unset", func(t *testing.T) {
 		index := &Index{}
-		applyIndexCompatFields(index)
+		applyIndexCompatFields(index, false)
 		assert.Equal(t, &Index{}, index)
 	})
 
@@ -959,7 +962,7 @@ func TestApplyIndexCompatFieldsUnit(t *testing.T) {
 	for _, tt := range specTests {
 		t.Run(tt.name, func(t *testing.T) {
 			index := &Index{Deployment: tt.deployment, SourceCollection: sourceCollection, ReadCapacity: readCapacity}
-			applyIndexCompatFields(index)
+			applyIndexCompatFields(index, false)
 			assert.Equal(t, tt.expected, index.Spec)
 		})
 	}

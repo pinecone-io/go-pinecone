@@ -415,7 +415,7 @@ func (c *Client) ListIndexes(ctx context.Context) ([]*Index, error) {
 	if indexList.Indexes != nil {
 		indexes = make([]*Index, len(*indexList.Indexes))
 		for i, idx := range *indexList.Indexes {
-			index, err := toIndex(&idx.IndexModel)
+			index, err := toIndex(&idx)
 			if err != nil {
 				return nil, err
 			}
@@ -436,7 +436,8 @@ func (c *Client) ListIndexes(ctx context.Context) ([]*Index, error) {
 // [Client.CreateBackup] refuse it with a [PineconeError] whose error code is FAILED_PRECONDITION
 // and whose Reason is [ReasonResourceIncompatibleWithAPIVersion].
 // [Client.DeleteIndex] works unless the index has deletion protection enabled; this API version
-// can't turn that off, so use an SDK or API version that can describe the index.
+// can't turn that off, so upgrade to an SDK that supports an API version that can describe the
+// index, when there is one; otherwise contact Pinecone support.
 //
 // It returns an empty slice when every index can be described.
 //
@@ -684,7 +685,8 @@ type CreateServerlessIndexRequest struct {
 	Dimension *int32
 	// VectorType (Optional) is the index vector type, `dense` or `sparse`. If `dense`, Dimension must
 	// be specified. If `sparse`, Dimension should not be specified, and Metric must be `dotproduct`.
-	// Defaults to `dense`.
+	// Defaults to `dense`. Any other value is sent as written, with Dimension and Metric when set,
+	// and the API accepts or refuses it.
 	VectorType *string
 	// ReadCapacity (Optional) is the read capacity configuration for the index. Use it to configure
 	// dedicated read capacity with specific node types and scaling strategies.
@@ -1091,7 +1093,8 @@ type CreateBYOCIndexRequest struct {
 	Dimension *int32
 	// VectorType (Optional) is the index vector type, `dense` or `sparse`. If `dense`, Dimension must
 	// be specified. If `sparse`, Dimension should not be specified, and Metric must be `dotproduct`.
-	// Defaults to `dense`.
+	// Defaults to `dense`. Any other value is sent as written, with Dimension and Metric when set,
+	// and the API accepts or refuses it.
 	VectorType *string
 	// Metric (Optional) is the metric used to measure the [similarity] between vectors ('euclidean',
 	// 'cosine', or 'dotproduct'). Defaults to `cosine` for an index that stores dense vectors and
@@ -2863,14 +2866,15 @@ func (c *Client) extractAuthHeader() map[string]string {
 	return nil
 }
 
-func toIndex(idx *db_control.IndexModel) (*Index, error) {
-	if idx == nil {
+func toIndex(model *indexModel) (*Index, error) {
+	if model == nil {
 		return nil, nil
 	}
+	idx := &model.IndexModel
 
-	deployment := toIndexDeployment(idx.Deployment)
+	deployment := toIndexDeployment(idx.Deployment, model.rawDeployment)
 
-	readCapacity, err := toReadCapacity(idx.ReadCapacity)
+	readCapacity, err := toReadCapacity(idx.ReadCapacity, model.rawReadCapacity)
 	if err != nil {
 		return nil, err
 	}
@@ -2899,7 +2903,7 @@ func toIndex(idx *db_control.IndexModel) (*Index, error) {
 	}
 
 	// Populate the deprecated computed fields (Metric, VectorType, Dimension, Spec, Embed).
-	applyIndexCompatFields(index)
+	applyIndexCompatFields(index, model.skippedDenseField)
 
 	return index, nil
 }
@@ -2910,7 +2914,7 @@ func decodeIndex(resBody io.ReadCloser) (*Index, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to decode IndexModel response: %w", err)
 	}
-	index, err := toIndex(&idx.IndexModel)
+	index, err := toIndex(&idx)
 	if err != nil {
 		return nil, err
 	}
@@ -3558,9 +3562,8 @@ func validateVectorType(vectorType *string, dimension *int32, metric *IndexMetri
 			if dimension == nil {
 				return "", fmt.Errorf("Dimension should be specified when VectorType is 'dense'")
 			}
-		default:
-			return "", fmt.Errorf("unsupported VectorType: %s", *vectorType)
 		}
+		// Any other vector type is sent as written, for the API to accept or refuse.
 		out = *vectorType
 	}
 	return out, nil
@@ -3834,10 +3837,11 @@ func readCapacityParamsToReadCapacity(request *ReadCapacityParams) (*db_control.
 	return &result, nil
 }
 
-// Converts the db_control.ReadCapacityResponse to ReadCapacity.
-// This function is permissive: it returns nil for unknown/empty modes rather than erroring,
-// allowing the SDK to continue working even if the API introduces new read capacity modes.
-func toReadCapacity(rc *db_control.ReadCapacityResponse) (*ReadCapacity, error) {
+// toReadCapacity converts the db_control.ReadCapacityResponse to ReadCapacity. It's permissive, so
+// the SDK keeps working when the API introduces new read capacity modes: a mode it doesn't know
+// becomes a [ReadCapacityUnknown] carrying raw, the read capacity as the API sent it, and an empty
+// mode becomes nil.
+func toReadCapacity(rc *db_control.ReadCapacityResponse, raw json.RawMessage) (*ReadCapacity, error) {
 	if rc == nil {
 		return nil, nil
 	}
@@ -3901,9 +3905,11 @@ func toReadCapacity(rc *db_control.ReadCapacityResponse) (*ReadCapacity, error) 
 		return &ReadCapacity{
 			Dedicated: dedicated,
 		}, nil
-	default:
-		// Be permissive: return nil for unknown or empty modes (e.g., future API additions)
-		// rather than failing the entire operation
+	case "":
 		return nil, nil
+	default:
+		return &ReadCapacity{
+			Unknown: &ReadCapacityUnknown{Mode: rc.Mode, Status: status, Raw: raw},
+		}, nil
 	}
 }

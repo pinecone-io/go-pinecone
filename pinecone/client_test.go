@@ -1076,7 +1076,11 @@ func TestToIndexUnit(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			output, err := toIndex(tt.originalInput)
+			var model *indexModel
+			if tt.originalInput != nil {
+				model = &indexModel{IndexModel: *tt.originalInput}
+			}
+			output, err := toIndex(model)
 			if err != nil {
 				t.Errorf("toIndex() error: %v", err)
 			}
@@ -2393,10 +2397,12 @@ func Test_toReadCapacity_Unit(t *testing.T) {
 			expected:  nil,
 		},
 		{
-			name:      "unknown mode returns nil (permissive for future compatibility)",
+			name:      "unknown mode keeps the mode and status",
 			input:     unknownModeInput,
 			wantError: false,
-			expected:  nil,
+			expected: &ReadCapacity{
+				Unknown: &ReadCapacityUnknown{Mode: "FutureMode", Status: ReadCapacityStatus{State: "Ready"}},
+			},
 		},
 		{
 			name:      "OnDemand mode",
@@ -2458,7 +2464,7 @@ func Test_toReadCapacity_Unit(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result, err := toReadCapacity(tt.input)
+			result, err := toReadCapacity(tt.input, nil)
 			if tt.wantError {
 				assert.Error(t, err)
 				assert.Nil(t, result)

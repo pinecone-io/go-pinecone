@@ -559,7 +559,7 @@ type NamespaceAliasDescription struct {
 
 // NamespaceDescription A description of a namespace, including the name and record count.
 type NamespaceDescription struct {
-	// IndexedFields A list of all indexed metatadata fields in the namespace
+	// IndexedFields The metadata fields indexed automatically in a namespace without a `schema`, when Pinecone tracks them to enforce the limit on automatically indexed fields. Omitted for namespaces with a `schema`, and may be omitted otherwise.
 	IndexedFields *NamespaceIndexedFields `json:"indexed_fields,omitempty"`
 
 	// Name The name of the namespace.
@@ -575,7 +575,7 @@ type NamespaceDescription struct {
 	SizeBytes string `json:"size_bytes"`
 }
 
-// NamespaceIndexedFields A list of all indexed metatadata fields in the namespace
+// NamespaceIndexedFields The metadata fields indexed automatically in a namespace without a `schema`, when Pinecone tracks them to enforce the limit on automatically indexed fields. Omitted for namespaces with a `schema`, and may be omitted otherwise.
 type NamespaceIndexedFields struct {
 	// Fields Metadata keys that filters in this namespace can use.
 	Fields *[]string `json:"fields,omitempty"`

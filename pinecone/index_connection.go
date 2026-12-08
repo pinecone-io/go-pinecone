@@ -322,7 +322,9 @@ type UpdateVectorRequest struct {
 // Values, SparseValues, or Metadata is required. Values and SparseValues replace the stored values;
 // Metadata is merged into the stored metadata.
 //
-// Returns an error if the request fails, returns nil otherwise.
+// Returns an error if the request fails, returns nil otherwise. An ID that doesn't exist in the
+// namespace updates nothing and returns nil. A namespace that doesn't exist returns a gRPC status
+// error with code NotFound.
 //
 // Parameters:
 //   - ctx: A context.Context object controls the request's lifetime,
@@ -411,7 +413,8 @@ type UpdateVectorsByMetadataRequest struct {
 
 // UpdateVectorsByMetadataResponse is returned by the [IndexConnection.UpdateVectorsByMetadata] method.
 type UpdateVectorsByMetadataResponse struct {
-	// MatchedRecords is the number of vectors that matched the filter.
+	// MatchedRecords is the number of vectors that matched the filter. It's 0 when the API doesn't
+	// report a count, so 0 doesn't prove that nothing matched.
 	MatchedRecords int32 `json:"matched_records,omitempty"`
 }
 
@@ -420,6 +423,7 @@ type UpdateVectorsByMetadataResponse struct {
 // count how many vectors would be updated without actually performing the update.
 //
 // Returns a pointer to an [UpdateVectorsByMetadataResponse] object or an error if the request fails.
+// A namespace that doesn't exist returns a gRPC status error with code NotFound.
 //
 // Parameters:
 //   - ctx: A context.Context object controls the request's lifetime,

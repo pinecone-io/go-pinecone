@@ -1,6 +1,7 @@
 package pinecone
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 
@@ -23,6 +24,20 @@ func classicVectorSchema(vectorType string, dimension *int32, metric *IndexMetri
 		return toDbCreateIndexSchema(IndexSchema{Fields: map[string]IndexSchemaField{
 			reservedSparseFieldName: {SparseVector: &SparseVectorField{}},
 		}})
+	}
+
+	if vectorType != "dense" {
+		// A vector type this SDK doesn't know becomes the type of the reserved dense field, with the
+		// dimension and metric the caller set, so the API decides whether it accepts it.
+		field, err := rawSchemaField(struct {
+			Type      string       `json:"type"`
+			Dimension *int32       `json:"dimension,omitempty"`
+			Metric    *IndexMetric `json:"metric,omitempty"`
+		}{vectorType, dimension, metric})
+		if err != nil {
+			return db_control.CreateIndexSchema{}, err
+		}
+		return db_control.CreateIndexSchema{Fields: map[string]db_control.CreateIndexSchemaField{reservedDenseFieldName: field}}, nil
 	}
 
 	if dimension == nil {
@@ -106,6 +121,9 @@ func toDbDeploymentRequest(deployment *IndexDeployment) (*db_control.IndexDeploy
 		return nil, nil
 	}
 
+	if deployment.Unknown != nil {
+		return nil, fmt.Errorf("IndexDeployment.Unknown is only reported on responses; set Managed or Byoc instead")
+	}
 	if countSet(deployment.Managed != nil, deployment.Pod != nil, deployment.Byoc != nil) != 1 {
 		return nil, fmt.Errorf("exactly one of Managed, Pod, or Byoc must be set on IndexDeployment")
 	}
@@ -207,16 +225,38 @@ func toIndexSchema(schema *db_control.IndexSchema) *IndexSchema {
 }
 
 // indexModel decodes a generated IndexModel after dropping the parts of an open object the
-// generated struct can't hold; see dropUnknownSchemaFields and reduceUnknownDeployment.
+// generated struct can't hold; see dropUnknownSchemaFields and reduceUnknownDeployment. It records
+// what was dropped so toIndex can report it instead of losing it.
 type indexModel struct {
 	db_control.IndexModel
+	// skippedDenseField reports that the dropped schema fields include one named "_values", the
+	// index's dense vector field.
+	skippedDenseField bool
+	// rawDeployment and rawReadCapacity are the deployment and read capacity exactly as the API sent
+	// them, kept for the types and modes this SDK doesn't know.
+	rawDeployment   json.RawMessage
+	rawReadCapacity json.RawMessage
 }
 
 // UnmarshalJSON implements json.Unmarshaler.
 func (m *indexModel) UnmarshalJSON(data []byte) error {
+	m.skippedDenseField, m.rawDeployment, m.rawReadCapacity = false, nil, nil
 	data = rewriteObjectKeys(data, map[string]func(json.RawMessage) json.RawMessage{
-		"schema":     dropUnknownSchemaFields,
-		"deployment": reduceUnknownDeployment,
+		"schema": func(schema json.RawMessage) json.RawMessage {
+			return dropUnknownSchemaFieldsReporting(schema, func(name string) {
+				if name == reservedDenseFieldName {
+					m.skippedDenseField = true
+				}
+			})
+		},
+		"deployment": func(deployment json.RawMessage) json.RawMessage {
+			m.rawDeployment = append(json.RawMessage(nil), deployment...)
+			return reduceUnknownDeployment(deployment)
+		},
+		"read_capacity": func(readCapacity json.RawMessage) json.RawMessage {
+			m.rawReadCapacity = append(json.RawMessage(nil), readCapacity...)
+			return readCapacity
+		},
 	})
 	return json.Unmarshal(data, &m.IndexModel)
 }
@@ -265,6 +305,12 @@ func rewriteObjectKeys(data []byte, rewrites map[string]func(json.RawMessage) js
 // struct with fixed Go types, so a new field type that reuses a property name with another JSON
 // shape would otherwise fail the whole response before toIndexSchema could skip it.
 func dropUnknownSchemaFields(schema json.RawMessage) json.RawMessage {
+	return dropUnknownSchemaFieldsReporting(schema, nil)
+}
+
+// dropUnknownSchemaFieldsReporting is dropUnknownSchemaFields, calling onDrop, when it's not nil,
+// with the name of each field it drops.
+func dropUnknownSchemaFieldsReporting(schema json.RawMessage, onDrop func(name string)) json.RawMessage {
 	return rewriteObjectKeys(schema, map[string]func(json.RawMessage) json.RawMessage{
 		"fields": func(raw json.RawMessage) json.RawMessage {
 			var fields map[string]json.RawMessage
@@ -277,14 +323,15 @@ func dropUnknownSchemaFields(schema json.RawMessage) json.RawMessage {
 					continue
 				}
 				var fieldType string
+				known := true
 				if typeValue, ok := props["type"]; ok {
-					if err := json.Unmarshal(typeValue, &fieldType); err != nil {
-						delete(fields, name)
-						continue
-					}
+					known = json.Unmarshal(typeValue, &fieldType) == nil
 				}
-				if _, known := schemaFieldTargets[fieldType]; !known {
+				if _, ok := schemaFieldTargets[fieldType]; !known || !ok {
 					delete(fields, name)
+					if onDrop != nil {
+						onDrop(name)
+					}
 				}
 			}
 			rewritten, err := json.Marshal(fields)
@@ -297,7 +344,8 @@ func dropUnknownSchemaFields(schema json.RawMessage) json.RawMessage {
 }
 
 // reduceUnknownDeployment reduces a deployment whose "deployment_type" this SDK doesn't know to that
-// type alone, for the same reason as dropUnknownSchemaFields. toIndexDeployment reports it as nil.
+// type alone, for the same reason as dropUnknownSchemaFields. A "deployment_type" that isn't a string
+// becomes empty. toIndexDeployment reports the type with the raw deployment.
 func reduceUnknownDeployment(deployment json.RawMessage) json.RawMessage {
 	var props map[string]json.RawMessage
 	if err := json.Unmarshal(deployment, &props); err != nil || props == nil {
@@ -307,13 +355,18 @@ func reduceUnknownDeployment(deployment json.RawMessage) json.RawMessage {
 	if err := json.Unmarshal(props["deployment_type"], &deploymentType); err == nil && knownDeploymentTypes[deploymentType] {
 		return deployment
 	}
-	return json.RawMessage(`{"deployment_type": ""}`)
+	reduced, err := json.Marshal(map[string]string{"deployment_type": deploymentType})
+	if err != nil {
+		return json.RawMessage(`{"deployment_type": ""}`)
+	}
+	return reduced
 }
 
 // toIndexDeployment converts the generated response deployment into the public IndexDeployment. A
-// deployment of an unknown type is reported as nil rather than failing the whole response, matching
-// how toIndexSchema treats fields it can't read.
-func toIndexDeployment(deployment db_control.IndexDeployment) *IndexDeployment {
+// deployment of an unknown type is reported as an [UnknownDeployment] carrying raw, the deployment as
+// the API sent it, rather than failing the whole response, matching how toIndexSchema treats fields
+// it can't read.
+func toIndexDeployment(deployment db_control.IndexDeployment, raw json.RawMessage) *IndexDeployment {
 	switch deployment.DeploymentType {
 	case "managed":
 		return &IndexDeployment{Managed: &ManagedDeployment{
@@ -331,8 +384,17 @@ func toIndexDeployment(deployment db_control.IndexDeployment) *IndexDeployment {
 	case "byoc":
 		return &IndexDeployment{Byoc: &ByocDeployment{Environment: derefOrDefault(deployment.Environment, "")}}
 	default:
-		return nil
+		if isAbsentJSON(raw) {
+			return nil
+		}
+		return &IndexDeployment{Unknown: &UnknownDeployment{DeploymentType: deployment.DeploymentType, Raw: raw}}
 	}
+}
+
+// isAbsentJSON reports whether raw holds no JSON value or a JSON null.
+func isAbsentJSON(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null"))
 }
 
 // denseSlot is the dimension and metric of an index's dense vector slot.
@@ -422,8 +484,11 @@ func hasSparseSlot(schema *IndexSchema) bool {
 // that store dense vectors always report both "_values" and "_sparse_values" regardless of how they
 // were created, so the dense slot wins over the sparse one. A schema with only a sparse slot
 // resolves to "sparse" with the implied "dotproduct" metric. A full-text-search index with no vector
-// field, or a schema with several dense fields, leaves all three unset.
-func applyIndexCompatFields(index *Index) {
+// field, or a schema with several dense fields, leaves all three unset. So does skippedDenseField,
+// which reports that the response had a "_values" field of a type this SDK doesn't know, when no
+// known field holds the dense slot: the remaining fields can't say whether the index stores dense
+// vectors. Unknown-type fields under other names are ignored.
+func applyIndexCompatFields(index *Index, skippedDenseField bool) {
 	semanticName, semantic := semanticTextFieldForCompat(index.Schema)
 	if semantic != nil {
 		index.Embed = &IndexEmbed{
@@ -443,10 +508,12 @@ func applyIndexCompatFields(index *Index) {
 		if dense.metric != nil {
 			index.Metric = *dense.metric
 		}
-	} else if !hasDense && hasSparseSlot(index.Schema) {
+	} else if hasDense || skippedDenseField {
+		// Several dense fields, or a dense field this SDK can't read: no single answer.
+	} else if hasSparseSlot(index.Schema) {
 		index.VectorType = "sparse"
 		index.Metric = IndexMetricDotproduct
-	} else if !hasDense && semantic != nil {
+	} else if semantic != nil {
 		index.Dimension = semantic.Dimension
 		if semantic.Metric != nil {
 			index.Metric = *semantic.Metric
@@ -458,7 +525,7 @@ func applyIndexCompatFields(index *Index) {
 		}
 	}
 
-	if index.Deployment != nil {
+	if index.Deployment != nil && index.Deployment.Unknown == nil {
 		spec := &IndexSpec{}
 		switch {
 		case index.Deployment.Managed != nil:
