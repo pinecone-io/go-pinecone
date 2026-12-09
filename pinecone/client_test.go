@@ -82,7 +82,7 @@ func TestApiKeyPassedToIndexConnectionUnit(t *testing.T) {
 		t.Error(err.Error())
 	}
 
-	indexMetadata := indexConn.additionalMetadata
+	indexMetadata := indexConn.additionalMetadata()
 	metadataHasApiKey := false
 	for key, value := range indexMetadata {
 		if key == "Api-Key" && value == apiKey {
@@ -508,7 +508,8 @@ func TestHandleErrorResponseBodyUnit(t *testing.T) {
 			name:         "test JSON body",
 			responseBody: mockResponse(`{"message": "test error message", "extraCode": 665}`, http.StatusBadRequest),
 			statusCode:   http.StatusBadRequest,
-			errorOutput:  `{"status_code":400,"body":"{\"message\": \"test error message\", \"extraCode\": 665}"}`,
+			errorOutput:  `{"status_code":400,"body":"{\"message\": \"test error message\", \"extraCode\": 665}","message":"400 Bad Request"}`,
+			message:      "400 Bad Request",
 		}, {
 			name:         "test string body",
 			responseBody: mockResponse(`test error message`, http.StatusBadRequest),
@@ -524,17 +525,55 @@ func TestHandleErrorResponseBodyUnit(t *testing.T) {
 			errorOutput:  "{\"status_code\":422,\"body\":\"Failed to deserialize the JSON body into the target type: read_capacity: unknown variant `z9`\\n\",\"message\":\"failed to create index: Failed to deserialize the JSON body into the target type: read_capacity: unknown variant `z9`\"}",
 			message:      "failed to create index: Failed to deserialize the JSON body into the target type: read_capacity: unknown variant `z9`",
 		}, {
-			name:         "empty body leaves the message empty",
+			name:         "empty body: the message names the operation and the HTTP status",
 			responseBody: mockResponse(``, http.StatusServiceUnavailable),
 			statusCode:   http.StatusServiceUnavailable,
 			prefix:       "failed to list indexes: ",
-			errorOutput:  `{"status_code":503}`,
+			errorOutput:  `{"status_code":503,"message":"failed to list indexes: 503 Service Unavailable"}`,
+			message:      "failed to list indexes: 503 Service Unavailable",
 		}, {
-			name:         "whitespace-only body leaves the message empty",
+			name:         "whitespace-only body: the message names the operation and the HTTP status",
 			responseBody: mockResponse(" \n", http.StatusBadGateway),
 			statusCode:   http.StatusBadGateway,
 			prefix:       "failed to list indexes: ",
-			errorOutput:  "{\"status_code\":502,\"body\":\" \\n\"}",
+			errorOutput:  "{\"status_code\":502,\"body\":\" \\n\",\"message\":\"failed to list indexes: 502 Bad Gateway\"}",
+			message:      "failed to list indexes: 502 Bad Gateway",
+		}, {
+			name:         "ErrorResponse body whose message isn't a string",
+			responseBody: mockResponse(`{"error": {"code": "INVALID_ARGUMENT", "reason": "TOO_MANY_DOCUMENTS", "message": {"nested": 1}}, "status": 400}`, http.StatusBadRequest),
+			statusCode:   http.StatusBadRequest,
+			prefix:       "failed to upsert documents: ",
+			errorOutput:  `{"status_code":400,"body":"{\"error\": {\"code\": \"INVALID_ARGUMENT\", \"reason\": \"TOO_MANY_DOCUMENTS\", \"message\": {\"nested\": 1}}, \"status\": 400}","error_code":"INVALID_ARGUMENT","reason":"TOO_MANY_DOCUMENTS","message":"failed to upsert documents: {\"nested\":1}"}`,
+			errorCode:    "INVALID_ARGUMENT",
+			message:      `failed to upsert documents: {"nested":1}`,
+			reason:       "TOO_MANY_DOCUMENTS",
+		}, {
+			name:         "ErrorResponse body with a null message",
+			responseBody: mockResponse(`{"error": {"code": "INTERNAL", "message": null}, "status": 500}`, http.StatusInternalServerError),
+			statusCode:   http.StatusInternalServerError,
+			prefix:       "failed to describe index: ",
+			errorOutput:  `{"status_code":500,"body":"{\"error\": {\"code\": \"INTERNAL\", \"message\": null}, \"status\": 500}","error_code":"INTERNAL","message":"failed to describe index: 500 Internal Server Error"}`,
+			errorCode:    "INTERNAL",
+			message:      "failed to describe index: 500 Internal Server Error",
+		}, {
+			name:         "rpcStatus body with an ErrorInfo detail",
+			responseBody: mockResponse(`{"code": 6, "message": "name in use", "details": [{"@type": "type.googleapis.com/google.rpc.BadRequest"}, {"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "NAME_IN_USE_BY_ALIAS", "domain": "pinecone.io", "metadata": {"alias": "a1"}}]}`, http.StatusConflict),
+			statusCode:   http.StatusConflict,
+			prefix:       "failed to start import: ",
+			errorOutput:  `{"status_code":409,"body":"{\"code\": 6, \"message\": \"name in use\", \"details\": [{\"@type\": \"type.googleapis.com/google.rpc.BadRequest\"}, {\"@type\": \"type.googleapis.com/google.rpc.ErrorInfo\", \"reason\": \"NAME_IN_USE_BY_ALIAS\", \"domain\": \"pinecone.io\", \"metadata\": {\"alias\": \"a1\"}}]}","error_code":"ALREADY_EXISTS","reason":"NAME_IN_USE_BY_ALIAS","message":"failed to start import: name in use","details":[{"@type":"type.googleapis.com/google.rpc.BadRequest"},{"@type":"type.googleapis.com/google.rpc.ErrorInfo","domain":"pinecone.io","metadata":{"alias":"a1"},"reason":"NAME_IN_USE_BY_ALIAS"}]}`,
+			errorCode:    "ALREADY_EXISTS",
+			message:      "failed to start import: name in use",
+			reason:       "NAME_IN_USE_BY_ALIAS",
+			details:      map[string]any{"alias": "a1"},
+		}, {
+			name:         "rpcStatus body with an ErrorInfo detail without metadata",
+			responseBody: mockResponse(`{"code": 8, "message": "limit", "details": [{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "MONTHLY_LIMIT_EXCEEDED"}]}`, http.StatusTooManyRequests),
+			statusCode:   http.StatusTooManyRequests,
+			prefix:       "failed to upsert records: ",
+			errorOutput:  `{"status_code":429,"body":"{\"code\": 8, \"message\": \"limit\", \"details\": [{\"@type\": \"type.googleapis.com/google.rpc.ErrorInfo\", \"reason\": \"MONTHLY_LIMIT_EXCEEDED\"}]}","error_code":"RESOURCE_EXHAUSTED","reason":"MONTHLY_LIMIT_EXCEEDED","message":"failed to upsert records: limit","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"MONTHLY_LIMIT_EXCEEDED"}]}`,
+			errorCode:    "RESOURCE_EXHAUSTED",
+			message:      "failed to upsert records: limit",
+			reason:       "MONTHLY_LIMIT_EXCEEDED",
 		}, {
 			// details that aren't an object must not hide the error code and message.
 			name:         "ErrorResponse body whose details aren't an object",
@@ -573,8 +612,9 @@ func TestHandleErrorResponseBodyUnit(t *testing.T) {
 			name:         "Test error response with empty response",
 			responseBody: mockResponse(`{}`, http.StatusBadRequest),
 			statusCode:   http.StatusBadRequest,
-			prefix:       "test prefix",
-			errorOutput:  `{"status_code":400,"body":"{}"}`,
+			prefix:       "test prefix: ",
+			errorOutput:  `{"status_code":400,"body":"{}","message":"test prefix: 400 Bad Request"}`,
+			message:      "test prefix: 400 Bad Request",
 		},
 	}
 
@@ -1036,7 +1076,11 @@ func TestToIndexUnit(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			output, err := toIndex(tt.originalInput)
+			var model *indexModel
+			if tt.originalInput != nil {
+				model = &indexModel{IndexModel: *tt.originalInput}
+			}
+			output, err := toIndex(model)
 			if err != nil {
 				t.Errorf("toIndex() error: %v", err)
 			}
@@ -2353,10 +2397,12 @@ func Test_toReadCapacity_Unit(t *testing.T) {
 			expected:  nil,
 		},
 		{
-			name:      "unknown mode returns nil (permissive for future compatibility)",
+			name:      "unknown mode keeps the mode and status",
 			input:     unknownModeInput,
 			wantError: false,
-			expected:  nil,
+			expected: &ReadCapacity{
+				Unknown: &ReadCapacityUnknown{Mode: "FutureMode", Status: ReadCapacityStatus{State: "Ready"}},
+			},
 		},
 		{
 			name:      "OnDemand mode",
@@ -2418,7 +2464,7 @@ func Test_toReadCapacity_Unit(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result, err := toReadCapacity(tt.input)
+			result, err := toReadCapacity(tt.input, nil)
 			if tt.wantError {
 				assert.Error(t, err)
 				assert.Nil(t, result)

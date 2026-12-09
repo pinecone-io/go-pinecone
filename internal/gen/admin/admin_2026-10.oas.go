@@ -24,6 +24,9 @@ const (
 
 // APIKey The details of an API key, without the secret.
 type APIKey struct {
+	// CreatedAt The date and time when the API key was created.
+	CreatedAt *time.Time `json:"created_at,omitempty"`
+
 	// Id The unique ID of the API key.
 	Id openapi_types.UUID `json:"id"`
 

@@ -32,11 +32,38 @@ import (
 // When the Client has a RetryPolicy, gRPC calls that fail with RESOURCE_EXHAUSTED or UNAVAILABLE
 // are retried on every method, writes included.
 type IndexConnection struct {
-	namespace          string
-	additionalMetadata map[string]string
+	namespace string
+	// additionalMetadata returns the request metadata, which holds the API key. It's a func
+	// because fmt prints a func as an address on every path, including those that skip Format,
+	// such as %p of an IndexConnection value or a bad verb on one held in an unexported field.
+	additionalMetadata func() map[string]string
 	restClient         *db_data_rest.Client
 	grpcClient         *db_data_grpc.VectorServiceClient
 	grpcConn           *grpc.ClientConn
+}
+
+// String describes the connection by its namespace. It leaves out the request metadata, which
+// holds the API key, so printing a connection with fmt or log doesn't expose the key.
+func (idx IndexConnection) String() string {
+	return fmt.Sprintf("IndexConnection{namespace: %q}", idx.namespace)
+}
+
+// GoString is like [IndexConnection.String], for the %#v verb.
+func (idx IndexConnection) GoString() string {
+	return fmt.Sprintf("pinecone.IndexConnection{namespace: %q}", idx.namespace)
+}
+
+// Format implements fmt.Formatter so that every verb, including %v, %+v and %#v, prints
+// [IndexConnection.String] or [IndexConnection.GoString] rather than the connection's fields.
+func (idx IndexConnection) Format(f fmt.State, verb rune) {
+	switch {
+	case verb == 'v' && f.Flag('#'):
+		_, _ = io.WriteString(f, idx.GoString())
+	case verb == 'q':
+		_, _ = fmt.Fprintf(f, "%q", idx.String())
+	default:
+		_, _ = io.WriteString(f, idx.String())
+	}
 }
 
 type newIndexParameters struct {
@@ -81,7 +108,7 @@ func newIndexConnection(in newIndexParameters, dialOpts ...grpc.DialOption) (*In
 		restClient:         in.dbDataClient,
 		grpcClient:         &dataClient,
 		grpcConn:           conn,
-		additionalMetadata: in.additionalMetadata,
+		additionalMetadata: metadataFunc(in.additionalMetadata),
 	}
 	return &idx, nil
 }
@@ -295,7 +322,9 @@ type UpdateVectorRequest struct {
 // Values, SparseValues, or Metadata is required. Values and SparseValues replace the stored values;
 // Metadata is merged into the stored metadata.
 //
-// Returns an error if the request fails, returns nil otherwise.
+// Returns an error if the request fails, returns nil otherwise. An ID that doesn't exist in the
+// namespace updates nothing and returns nil. A namespace that doesn't exist returns a gRPC status
+// error with code NotFound.
 //
 // Parameters:
 //   - ctx: A context.Context object controls the request's lifetime,
@@ -384,7 +413,8 @@ type UpdateVectorsByMetadataRequest struct {
 
 // UpdateVectorsByMetadataResponse is returned by the [IndexConnection.UpdateVectorsByMetadata] method.
 type UpdateVectorsByMetadataResponse struct {
-	// MatchedRecords is the number of vectors that matched the filter.
+	// MatchedRecords is the number of vectors that matched the filter. It's 0 when the API doesn't
+	// report a count, so 0 doesn't prove that nothing matched.
 	MatchedRecords int32 `json:"matched_records,omitempty"`
 }
 
@@ -393,6 +423,7 @@ type UpdateVectorsByMetadataResponse struct {
 // count how many vectors would be updated without actually performing the update.
 //
 // Returns a pointer to an [UpdateVectorsByMetadataResponse] object or an error if the request fails.
+// A namespace that doesn't exist returns a gRPC status error with code NotFound.
 //
 // Parameters:
 //   - ctx: A context.Context object controls the request's lifetime,
@@ -2240,7 +2271,7 @@ func (idx *IndexConnection) delete(ctx context.Context, req *db_data_grpc.Delete
 func decodeSearchRecordsResponse(body io.ReadCloser) (*SearchRecordsResponse, error) {
 	var searchRecordsResponse *db_data_rest.SearchRecordsResponse
 	if err := json.NewDecoder(body).Decode(&searchRecordsResponse); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to decode search records response: %w", err)
 	}
 
 	return toSearchRecordsResponse(searchRecordsResponse), nil
@@ -2249,7 +2280,7 @@ func decodeSearchRecordsResponse(body io.ReadCloser) (*SearchRecordsResponse, er
 func decodeListImportsResponse(body io.ReadCloser) (*ListImportsResponse, error) {
 	var listImportsResponse *db_data_rest.ListImportsResponse
 	if err := json.NewDecoder(body).Decode(&listImportsResponse); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to decode list imports response: %w", err)
 	}
 
 	return toListImportsResponse(listImportsResponse), nil
@@ -2258,7 +2289,7 @@ func decodeListImportsResponse(body io.ReadCloser) (*ListImportsResponse, error)
 func decodeImportModel(body io.ReadCloser) (*db_data_rest.ImportModel, error) {
 	var importModel db_data_rest.ImportModel
 	if err := json.NewDecoder(body).Decode(&importModel); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to decode describe import response: %w", err)
 	}
 
 	return &importModel, nil
@@ -2267,17 +2298,23 @@ func decodeImportModel(body io.ReadCloser) (*db_data_rest.ImportModel, error) {
 func decodeStartImportResponse(body io.ReadCloser) (*StartImportResponse, error) {
 	var importResponse *db_data_rest.StartImportResponse
 	if err := json.NewDecoder(body).Decode(&importResponse); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to decode start import response: %w", err)
 	}
 
 	return toImportResponse(importResponse), nil
 }
 
+func metadataFunc(md map[string]string) func() map[string]string {
+	return func() map[string]string { return md }
+}
+
 func (idx *IndexConnection) akCtx(ctx context.Context) context.Context {
 	newMetadata := []string{}
 
-	for key, value := range idx.additionalMetadata {
-		newMetadata = append(newMetadata, key, value)
+	if idx.additionalMetadata != nil {
+		for key, value := range idx.additionalMetadata() {
+			newMetadata = append(newMetadata, key, value)
+		}
 	}
 
 	return metadata.AppendToOutgoingContext(ctx, newMetadata...)

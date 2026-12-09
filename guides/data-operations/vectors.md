@@ -171,6 +171,8 @@ if res.Pagination != nil {
 
 `UpdateVector` updates one record's values, sparse values, or metadata by ID. New dense values must have the same
 dimension as the index. Metadata keys you don't list keep their current values, and an update never removes a key.
+An ID that doesn't exist in the namespace updates nothing and returns no error. Both update methods return a gRPC
+status error with code `NotFound` when the namespace doesn't exist.
 
 ```go
 err := idxConnection.UpdateVector(ctx, &pinecone.UpdateVectorRequest{
@@ -184,7 +186,7 @@ if err != nil {
 
 `UpdateVectorsByMetadata` sets metadata on every record that matches a non-empty filter, up to 100,000 records per
 request. Set `DryRun` to count the matching records without updating them. If more than 100,000 records match, repeat
-the request.
+the request. `MatchedRecords` is 0 when the API doesn't report a count, so 0 doesn't prove that nothing matched.
 
 ```go
 newMetadata, err := structpb.NewStruct(map[string]interface{}{"reviewed": true})

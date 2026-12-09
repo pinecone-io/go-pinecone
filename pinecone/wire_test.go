@@ -219,7 +219,10 @@ func assertOpenResponseIndex(t *testing.T, idx *Index) {
 	t.Helper()
 	require.NotNil(t, idx)
 	assert.Equal(t, "future-index", idx.Name)
-	assert.Nil(t, idx.Deployment)
+	assert.Equal(t, &IndexDeployment{Unknown: &UnknownDeployment{
+		DeploymentType: "edge",
+		Raw:            json.RawMessage(`{"deployment_type": "edge", "environment": "somewhere", "zone": "z1"}`),
+	}}, idx.Deployment)
 	assert.Nil(t, idx.Spec)
 	require.NotNil(t, idx.Schema)
 	assert.Equal(t, map[string]IndexSchemaField{
@@ -2414,6 +2417,8 @@ func TestUnknownTypesReusingKnownPropertiesWireUnit(t *testing.T) {
 		"_values": {DenseVector: &DenseVectorField{Dimension: 3, Metric: IndexMetricCosine}},
 	}
 	managed := &IndexDeployment{Managed: &ManagedDeployment{Cloud: CloudAWS, Region: "us-east-1"}}
+	const edgeDeployment = `{"deployment_type": "edge", "environment": "edge-1", "replicas": "auto", "shards": [1]}`
+	const numberedDeployment = `{"deployment_type": 7, "replicas": "auto"}`
 
 	cases := []struct {
 		name       string
@@ -2425,8 +2430,10 @@ func TestUnknownTypesReusingKnownPropertiesWireUnit(t *testing.T) {
 		{name: "field type reusing dimension as a string", fields: `{` + knownField + `, "loc": {"type": "geo_point", "dimension": "2d"}}`, want: managed},
 		{name: "field type reusing embed as a string", fields: `{` + knownField + `, "loc": {"type": "geo_point", "embed": "auto"}}`, want: managed},
 		{name: "field type that isn't a string", fields: `{` + knownField + `, "loc": {"type": {"name": "geo_point"}, "metric": {"kind": "haversine"}}}`, want: managed},
-		{name: "deployment type reusing replicas as a string", fields: `{` + knownField + `}`, deployment: `{"deployment_type": "edge", "environment": "edge-1", "replicas": "auto", "shards": [1]}`},
-		{name: "deployment type that isn't a string", fields: `{` + knownField + `}`, deployment: `{"deployment_type": 7, "replicas": "auto"}`},
+		{name: "deployment type reusing replicas as a string", fields: `{` + knownField + `}`, deployment: edgeDeployment,
+			want: &IndexDeployment{Unknown: &UnknownDeployment{DeploymentType: "edge", Raw: json.RawMessage(edgeDeployment)}}},
+		{name: "deployment type that isn't a string", fields: `{` + knownField + `}`, deployment: numberedDeployment,
+			want: &IndexDeployment{Unknown: &UnknownDeployment{Raw: json.RawMessage(numberedDeployment)}}},
 	}
 
 	for _, tc := range cases {
@@ -2442,7 +2449,7 @@ func TestUnknownTypesReusingKnownPropertiesWireUnit(t *testing.T) {
 				assert.Equal(t, knownFields, idx.Schema.Fields)
 				assert.Equal(t, tc.want, idx.Deployment)
 				assert.Equal(t, ptr(int32(3)), idx.Dimension)
-				if tc.want == nil {
+				if tc.want.Unknown != nil {
 					assert.Nil(t, idx.Spec)
 				}
 			}

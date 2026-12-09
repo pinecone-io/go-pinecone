@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -304,6 +305,8 @@ func NewClientBase(in NewClientBaseParams) (*Client, error) {
 //		       log.Println("IndexConnection created successfully!")
 //	    }
 func (c *Client) Index(in NewIndexConnParams, dialOpts ...grpc.DialOption) (*IndexConnection, error) {
+	// Copy the caller's map so the API key added below isn't written into it.
+	in.AdditionalMetadata = maps.Clone(in.AdditionalMetadata)
 	if in.AdditionalMetadata == nil {
 		in.AdditionalMetadata = make(map[string]string)
 	}
@@ -412,7 +415,7 @@ func (c *Client) ListIndexes(ctx context.Context) ([]*Index, error) {
 	if indexList.Indexes != nil {
 		indexes = make([]*Index, len(*indexList.Indexes))
 		for i, idx := range *indexList.Indexes {
-			index, err := toIndex(&idx.IndexModel)
+			index, err := toIndex(&idx)
 			if err != nil {
 				return nil, err
 			}
@@ -433,7 +436,8 @@ func (c *Client) ListIndexes(ctx context.Context) ([]*Index, error) {
 // [Client.CreateBackup] refuse it with a [PineconeError] whose error code is FAILED_PRECONDITION
 // and whose Reason is [ReasonResourceIncompatibleWithAPIVersion].
 // [Client.DeleteIndex] works unless the index has deletion protection enabled; this API version
-// can't turn that off, so use an SDK or API version that can describe the index.
+// can't turn that off, so upgrade to an SDK that supports an API version that can describe the
+// index, when there is one; otherwise contact Pinecone support.
 //
 // It returns an empty slice when every index can be described.
 //
@@ -494,7 +498,7 @@ func (c *Client) listIndexes(ctx context.Context) (*indexListResponse, error) {
 
 	var indexList indexListResponse
 	if err := json.NewDecoder(res.Body).Decode(&indexList); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to decode list indexes response: %w", err)
 	}
 	return &indexList, nil
 }
@@ -681,7 +685,8 @@ type CreateServerlessIndexRequest struct {
 	Dimension *int32
 	// VectorType (Optional) is the index vector type, `dense` or `sparse`. If `dense`, Dimension must
 	// be specified. If `sparse`, Dimension should not be specified, and Metric must be `dotproduct`.
-	// Defaults to `dense`.
+	// Defaults to `dense`. Any other value is sent as written, with Dimension and Metric when set,
+	// and the API accepts or refuses it.
 	VectorType *string
 	// ReadCapacity (Optional) is the read capacity configuration for the index. Use it to configure
 	// dedicated read capacity with specific node types and scaling strategies.
@@ -1088,7 +1093,8 @@ type CreateBYOCIndexRequest struct {
 	Dimension *int32
 	// VectorType (Optional) is the index vector type, `dense` or `sparse`. If `dense`, Dimension must
 	// be specified. If `sparse`, Dimension should not be specified, and Metric must be `dotproduct`.
-	// Defaults to `dense`.
+	// Defaults to `dense`. Any other value is sent as written, with Dimension and Metric when set,
+	// and the API accepts or refuses it.
 	VectorType *string
 	// Metric (Optional) is the metric used to measure the [similarity] between vectors ('euclidean',
 	// 'cosine', or 'dotproduct'). Defaults to `cosine` for an index that stores dense vectors and
@@ -1733,7 +1739,7 @@ func (c *Client) listCollections(ctx context.Context) (*collectionListResponse, 
 
 	var collectionsResponse collectionListResponse
 	if err := json.NewDecoder(res.Body).Decode(&collectionsResponse); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to decode list collections response: %w", err)
 	}
 	return &collectionsResponse, nil
 }
@@ -2570,7 +2576,7 @@ func (i *InferenceService) Embed(ctx context.Context, in *EmbedRequest) (*EmbedR
 
 	res, err := i.client.Embed(ctx, &inference.EmbedParams{XPineconeApiVersion: gen.PineconeApiVersion}, req)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to embed: %w", err)
 	}
 	defer res.Body.Close()
 
@@ -2696,7 +2702,7 @@ func (i *InferenceService) Rerank(ctx context.Context, in *RerankRequest) (*Rera
 	}
 	res, err := i.client.Rerank(ctx, &inference.RerankParams{XPineconeApiVersion: gen.PineconeApiVersion}, req)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to rerank: %w", err)
 	}
 	defer res.Body.Close()
 	if !isSuccessStatus(res.StatusCode) {
@@ -2860,14 +2866,15 @@ func (c *Client) extractAuthHeader() map[string]string {
 	return nil
 }
 
-func toIndex(idx *db_control.IndexModel) (*Index, error) {
-	if idx == nil {
+func toIndex(model *indexModel) (*Index, error) {
+	if model == nil {
 		return nil, nil
 	}
+	idx := &model.IndexModel
 
-	deployment := toIndexDeployment(idx.Deployment)
+	deployment := toIndexDeployment(idx.Deployment, model.rawDeployment)
 
-	readCapacity, err := toReadCapacity(idx.ReadCapacity)
+	readCapacity, err := toReadCapacity(idx.ReadCapacity, model.rawReadCapacity)
 	if err != nil {
 		return nil, err
 	}
@@ -2896,7 +2903,7 @@ func toIndex(idx *db_control.IndexModel) (*Index, error) {
 	}
 
 	// Populate the deprecated computed fields (Metric, VectorType, Dimension, Spec, Embed).
-	applyIndexCompatFields(index)
+	applyIndexCompatFields(index, model.skippedDenseField)
 
 	return index, nil
 }
@@ -2907,7 +2914,7 @@ func decodeIndex(resBody io.ReadCloser) (*Index, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to decode IndexModel response: %w", err)
 	}
-	index, err := toIndex(&idx.IndexModel)
+	index, err := toIndex(&idx)
 	if err != nil {
 		return nil, err
 	}
@@ -3224,8 +3231,8 @@ type apiErrorResponse struct {
 	Error struct {
 		Code    string          `json:"code"`
 		Details json.RawMessage `json:"details,omitempty"`
-		Message string          `json:"message"`
-		Reason  *string         `json:"reason,omitempty"`
+		Message json.RawMessage `json:"message"`
+		Reason  json.RawMessage `json:"reason,omitempty"`
 	} `json:"error"`
 	Status int `json:"status"`
 }
@@ -3335,10 +3342,11 @@ func handleErrorResponseBody(response *http.Response, errMsgPrefix string) error
 	if json.Valid(resBodyBytes) {
 		errorResponse, err := decodeErrorResponse(resBodyBytes)
 		if err == nil {
-			errMap.Message = errorResponse.Error.Message
+			errMap.Message = jsonText(errorResponse.Error.Message)
 			errMap.ErrorCode = string(errorResponse.Error.Code)
-			if errorResponse.Error.Reason != nil {
-				errMap.Reason = *errorResponse.Error.Reason
+			var reason string
+			if json.Unmarshal(errorResponse.Error.Reason, &reason) == nil {
+				errMap.Reason = reason
 			}
 
 			// Details that aren't a JSON object are left out; the code and message are kept.
@@ -3355,6 +3363,12 @@ func handleErrorResponseBody(response *http.Response, errMsgPrefix string) error
 			var details []any
 			if json.Unmarshal(status.Details, &details) == nil && len(details) > 0 {
 				errMap.Details = details
+				if reason, metadata, ok := rpcStatusErrorInfo(details); ok {
+					errMap.Reason = reason
+					if metadata != nil {
+						errMap.details = &metadata
+					}
+				}
 			}
 		}
 	} else {
@@ -3364,11 +3378,60 @@ func handleErrorResponseBody(response *http.Response, errMsgPrefix string) error
 
 	errMap.Body = string(resBodyBytes)
 
-	if errMap.Message != "" {
-		errMap.Message = errMsgPrefix + errMap.Message
+	// A gRPC transcoder can report the error only in the grpc-status and grpc-message headers.
+	if code, ok := grpcStatusHeader(response.Header); ok {
+		if errMap.ErrorCode == "" {
+			errMap.ErrorCode = grpcCodeName(code)
+		}
+		if errMap.Message == "" {
+			errMap.Message = grpcMessageHeader(response.Header)
+		}
 	}
 
+	if errMap.Message == "" {
+		errMap.Message = strings.TrimSpace(fmt.Sprintf("%d %s", response.StatusCode, http.StatusText(response.StatusCode)))
+	}
+	errMap.Message = errMsgPrefix + errMap.Message
+
 	return formatError(errMap)
+}
+
+func jsonText(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return s
+	}
+	var buf bytes.Buffer
+	if json.Compact(&buf, raw) != nil || buf.String() == "null" {
+		return ""
+	}
+	return buf.String()
+}
+
+func rpcStatusErrorInfo(details []any) (string, map[string]any, bool) {
+	for _, d := range details {
+		info, ok := d.(map[string]any)
+		if !ok {
+			continue
+		}
+		typeURL, _ := info["@type"].(string)
+		if !strings.HasSuffix(typeURL, "google.rpc.ErrorInfo") {
+			continue
+		}
+		reason, _ := info["reason"].(string)
+		if reason == "" {
+			continue
+		}
+		metadata, _ := info["metadata"].(map[string]any)
+		if len(metadata) == 0 {
+			metadata = nil
+		}
+		return reason, metadata, true
+	}
+	return "", nil, false
 }
 
 // plainTextErrorExcerpt collapses whitespace runs in body to single spaces and cuts the result to
@@ -3446,10 +3509,8 @@ func buildDataClientBaseOptions(in NewClientBaseParams) []db_data_rest.ClientOpt
 		clientOptions = append(clientOptions, db_data_rest.WithRequestEditorFn(provider.Intercept))
 	}
 
-	// apply custom http client if provided
-	if in.RestClient != nil {
-		clientOptions = append(clientOptions, db_data_rest.WithHTTPClient(in.RestClient))
-	}
+	// The data plane sits behind a gRPC transcoder, which can report an error on a 2xx response.
+	clientOptions = append(clientOptions, db_data_rest.WithHTTPClient(newGRPCStatusDoer(in.RestClient)))
 
 	return clientOptions
 }
@@ -3501,9 +3562,8 @@ func validateVectorType(vectorType *string, dimension *int32, metric *IndexMetri
 			if dimension == nil {
 				return "", fmt.Errorf("Dimension should be specified when VectorType is 'dense'")
 			}
-		default:
-			return "", fmt.Errorf("unsupported VectorType: %s", *vectorType)
 		}
+		// Any other vector type is sent as written, for the API to accept or refuse.
 		out = *vectorType
 	}
 	return out, nil
@@ -3777,10 +3837,11 @@ func readCapacityParamsToReadCapacity(request *ReadCapacityParams) (*db_control.
 	return &result, nil
 }
 
-// Converts the db_control.ReadCapacityResponse to ReadCapacity.
-// This function is permissive: it returns nil for unknown/empty modes rather than erroring,
-// allowing the SDK to continue working even if the API introduces new read capacity modes.
-func toReadCapacity(rc *db_control.ReadCapacityResponse) (*ReadCapacity, error) {
+// toReadCapacity converts the db_control.ReadCapacityResponse to ReadCapacity. It's permissive, so
+// the SDK keeps working when the API introduces new read capacity modes: a mode it doesn't know
+// becomes a [ReadCapacityUnknown] carrying raw, the read capacity as the API sent it, and an empty
+// mode becomes nil.
+func toReadCapacity(rc *db_control.ReadCapacityResponse, raw json.RawMessage) (*ReadCapacity, error) {
 	if rc == nil {
 		return nil, nil
 	}
@@ -3844,9 +3905,11 @@ func toReadCapacity(rc *db_control.ReadCapacityResponse) (*ReadCapacity, error) 
 		return &ReadCapacity{
 			Dedicated: dedicated,
 		}, nil
-	default:
-		// Be permissive: return nil for unknown or empty modes (e.g., future API additions)
-		// rather than failing the entire operation
+	case "":
 		return nil, nil
+	default:
+		return &ReadCapacity{
+			Unknown: &ReadCapacityUnknown{Mode: rc.Mode, Status: status, Raw: raw},
+		}, nil
 	}
 }
