@@ -86,8 +86,8 @@ type NewClientParams struct {
 	ApiKey string
 	// Headers (Optional) is a map of HTTP headers to include in each REST API request. Headers from
 	// the PINECONE_ADDITIONAL_HEADERS environment variable (a JSON object) are merged in; values in
-	// Headers take precedence. The "Api-Key" header is always set from ApiKey, and NewClient writes
-	// it into this map. gRPC data-plane calls made through [IndexConnection] send only the
+	// Headers take precedence. The "Api-Key" header is always set from ApiKey. NewClient copies the
+	// map, so changing it afterwards doesn't affect the Client, and NewClient never writes to it. gRPC data-plane calls made through [IndexConnection] send only the
 	// authentication header, not other custom headers. Don't set X-Pinecone-Api-Version here: the
 	// SDK's request and response types match the API version it was built for, and under another
 	// version requests can be wrong and response fields can be dropped without an error.
@@ -113,7 +113,8 @@ type NewClientBaseParams struct {
 	// Headers (Optional) is a map of HTTP headers to include in each REST API request.
 	// "Authorization" and "X-Project-Id" headers are required if authenticating using a JWT. Headers
 	// from the PINECONE_ADDITIONAL_HEADERS environment variable (a JSON object) are merged in; values
-	// in Headers take precedence. gRPC data-plane calls made through [IndexConnection] send only the
+	// in Headers take precedence. NewClientBase copies the map, so changing it afterwards doesn't
+	// affect the Client. gRPC data-plane calls made through [IndexConnection] send only the
 	// authentication header, not other custom headers. Don't set X-Pinecone-Api-Version here: the
 	// SDK's request and response types match the API version it was built for, and under another
 	// version requests can be wrong and response fields can be dropped without an error.
@@ -181,14 +182,11 @@ func NewClient(in NewClientParams) (*Client, error) {
 
 	apiKeyHeader := struct{ Key, Value string }{"Api-Key", valueOrFallback(in.ApiKey, osApiKey)}
 
-	clientHeaders := in.Headers
+	clientHeaders := maps.Clone(in.Headers)
 	if clientHeaders == nil {
 		clientHeaders = make(map[string]string)
-		clientHeaders[apiKeyHeader.Key] = apiKeyHeader.Value
-
-	} else {
-		clientHeaders[apiKeyHeader.Key] = apiKeyHeader.Value
 	}
+	clientHeaders[apiKeyHeader.Key] = apiKeyHeader.Value
 
 	return NewClientBase(NewClientBaseParams{Headers: clientHeaders, Host: in.Host, RestClient: in.RestClient, SourceTag: in.SourceTag, RetryPolicy: in.RetryPolicy})
 }
@@ -225,6 +223,7 @@ func NewClientBase(in NewClientBaseParams) (*Client, error) {
 	if err := in.RetryPolicy.validate(); err != nil {
 		return nil, err
 	}
+	in.Headers = maps.Clone(in.Headers)
 	// Retries apply to all REST clients (control/data/inference) via a wrapped transport.
 	if in.RetryPolicy != nil {
 		in.RestClient = NewRetryHTTPClient(in.RetryPolicy, in.RestClient)
@@ -1252,15 +1251,18 @@ func (c *Client) CreateBYOCIndex(ctx context.Context, in *CreateBYOCIndexRequest
 //	    idx, err := pc.DescribeIndex(ctx, "the-name-of-my-index")
 //	    if err != nil {
 //	        log.Fatalf("Failed to describe index: %s", err)
-//	    } else {
-//	        desc := fmt.Sprintf("Description: \n  Name: %s\n  Dimension: %d\n  Host: %s\n  Metric: %s\n"+
-//			"  DeletionProtection"+
-//			": %s\n"+
-//			"  Spec: %+v"+
-//			"\n  Status: %+v\n",
-//			idx.Name, idx.Dimension, idx.Host, idx.Metric, idx.DeletionProtection, idx.Spec, idx.Status)
-//
-//		    fmt.Println(desc)
+//	    }
+//	    fmt.Printf("Name: %s\nHost: %s\nDeletionProtection: %s\n", idx.Name, idx.Host, idx.DeletionProtection)
+//	    if idx.Status != nil {
+//	        fmt.Printf("Ready: %t, state: %s\n", idx.Status.Ready, idx.Status.State)
+//	    }
+//	    if idx.Deployment != nil && idx.Deployment.Managed != nil {
+//	        fmt.Printf("Serverless: %s %s\n", idx.Deployment.Managed.Cloud, idx.Deployment.Managed.Region)
+//	    }
+//	    if idx.Schema != nil {
+//	        for name := range idx.Schema.Fields {
+//	            fmt.Printf("Field: %s\n", name)
+//	        }
 //	    }
 func (c *Client) DescribeIndex(ctx context.Context, idxName string) (*Index, error) {
 	if idxName == "" {

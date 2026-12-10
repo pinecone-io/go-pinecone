@@ -15,6 +15,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
 )
 
 func TestIndexConnectionPrintingRedactsAPIKey(t *testing.T) {
@@ -262,6 +263,11 @@ func reflectStrings(v reflect.Value) []string {
 		case reflect.String:
 			out = append(out, v.String())
 		case reflect.Pointer:
+			// A live grpc.ClientConn is mutated by grpc's own goroutines, so walking it races. The API
+			// key isn't reachable through it by reflection anyway: it lives in closures.
+			if v.Type() == reflect.TypeFor[*grpc.ClientConn]() {
+				return
+			}
 			if v.IsNil() || seen[v.Pointer()] {
 				return
 			}

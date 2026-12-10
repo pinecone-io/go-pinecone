@@ -84,6 +84,18 @@ jobs:
           bumpType: ${{ inputs.releaseLevel }}
           prereleaseSuffix: ${{ env.PRERELEASE_SUFFIX }}
 
+      - name: Verify the tag's major version matches the module path
+        env:
+          TAG: ${{ steps.bump.outputs.VERSION_TAG }}
+        run: |
+          want=$(sed -n 's#^module github.com/pinecone-io/go-pinecone/v\([0-9]*\)$#\1#p' go.mod)
+          got=${TAG#v}
+          got=${got%%.*}
+          if [ -z "$want" ] || [ "$got" != "$want" ]; then
+            echo "::error::Tag $TAG doesn't match the module path's major version v$want in go.mod. Check releaseLevel."
+            exit 1
+          fi
+
       - name: Verify unique release tag
         run: |
           TAG_NAME=${{ steps.bump.outputs.VERSION_TAG}}

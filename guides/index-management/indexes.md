@@ -357,20 +357,12 @@ describe response, which fills in the deprecated field for a manually scaled ind
 ### Replica autoscaling
 
 With `Scaling.Auto`, Pinecone moves the number of replicas per shard between `MinReplicas` and `MaxReplicas` as load
-changes. The autoscaler never changes the shard count; change it yourself with `ConfigureIndex`. Replica autoscaling
-is in private preview: your organization must be enabled for it, or the request fails with a `PineconeError` whose
-error code is `FORBIDDEN`. Contact [Pinecone support](https://support.pinecone.io) to ask about access.
-On a plan without dedicated read capacity, any dedicated request fails with `INVALID_ARGUMENT` instead.
+changes. The autoscaler never changes the shard count; change it yourself with `ConfigureIndex`. On a plan without
+dedicated read capacity, any dedicated request fails with `INVALID_ARGUMENT`.
 
 Against per-index and per-project read node limits, an index counts as `Shards` × `Replicas` read nodes, or as
-`Shards` × `MaxReplicas` when it autoscales, even while it runs fewer. A request that would go over a limit also fails
-with `FORBIDDEN`, so show the error's message rather than assuming which case it is.
-
-A program can't tell the two `FORBIDDEN` cases apart from the error code, so an automatic fallback from `Scaling.Auto`
-to `Scaling.Manual` can hide a limit error. The safest choice is not to fall back automatically: report the error and
-let a person decide. If you do fall back, request `Replicas` equal to `MaxReplicas`. That counts against the limits like
-the Auto request, so a limit error fails again instead of quietly shrinking the index. The index then runs, and is
-billed for, `MaxReplicas` replicas per shard until you lower `Replicas` with `ConfigureIndex`.
+`Shards` × `MaxReplicas` when it autoscales, even while it runs fewer. A request that would go over a limit fails
+with a `PineconeError` whose error code is `FORBIDDEN`; its message names the limit.
 
 ```go
 nodeType := "b1"

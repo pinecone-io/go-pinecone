@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -132,8 +133,43 @@ func TestNewClientParamsSetHeadersUnit(t *testing.T) {
 	apiKeyHeader, ok := client.baseParams.Headers["Api-Key"]
 	require.True(t, ok, "Expected client to have an 'Api-Key' header")
 	require.Equal(t, apiKey, apiKeyHeader, "Expected 'Api-Key' header to match provided ApiKey")
-	require.Equal(t, client.baseParams.Headers, headers, "Expected client to have headers '%+v', but got '%+v'", headers, client.baseParams.Headers)
+	require.Equal(t, "test-ptr", client.baseParams.Headers["test-header"], "Expected client to keep the caller's headers")
+	require.Equal(t, map[string]string{"test-header": "test-ptr"}, headers, "Expected NewClient to leave the caller's map unchanged")
 	require.Equal(t, 4, len(client.restClient.RequestEditors), "Expected client to have %s request editors, but got %s", 3, len(client.restClient.RequestEditors))
+}
+
+func TestNewClientSharedHeadersMapKeepsEachClientsKey(t *testing.T) {
+	var mu sync.Mutex
+	var keys []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		keys = append(keys, r.Header.Get("Api-Key"))
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[]}`))
+	}))
+	defer server.Close()
+
+	headers := map[string]string{"X-Team": "search"}
+	pcA, err := NewClient(NewClientParams{ApiKey: "key-a", Headers: headers, Host: server.URL})
+	require.NoError(t, err)
+	_, err = NewClient(NewClientParams{ApiKey: "key-b", Headers: headers, Host: server.URL})
+	require.NoError(t, err)
+	require.NotContains(t, headers, "Api-Key", "NewClient must not write the API key into the caller's map")
+
+	headers["X-Team"] = "changed"
+	require.Equal(t, "search", pcA.baseParams.Headers["X-Team"], "changing the caller's map must not affect the Client")
+
+	_, _ = pcA.ListIndexes(context.Background())
+	idx, err := pcA.Index(NewIndexConnParams{Host: server.URL})
+	require.NoError(t, err)
+	defer idx.Close()
+	_, _ = idx.ListImports(context.Background(), nil)
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Len(t, keys, 2)
+	require.Equal(t, []string{"key-a", "key-a"}, keys, "both control-plane and data-plane calls must use the Client's own key")
 }
 
 func TestNewClientParamsNoApiKeyNoAuthorizationHeaderUnit(t *testing.T) {

@@ -16,8 +16,10 @@ import (
 
 // ExampleNewClient_withRetries enables automatic retries with exponential backoff.
 // A RetryPolicy applies to both the REST (control/data/inference) and gRPC (data
-// plane) clients: 429 and gRPC RESOURCE_EXHAUSTED/UNAVAILABLE are retried; REST 5xx
-// and transport errors are retried only for idempotent methods (GET, PUT, DELETE).
+// plane) clients. gRPC RESOURCE_EXHAUSTED and UNAVAILABLE are retried. A REST 429 is
+// retried unless its reason is MONTHLY_LIMIT_EXCEEDED, a REST 501 is never retried, and
+// other REST 5xx and transport errors are retried only for idempotent methods (GET, PUT,
+// DELETE). See [pinecone.RetryPolicy].
 func ExampleNewClient_withRetries() {
 	pc, err := pinecone.NewClient(pinecone.NewClientParams{
 		ApiKey:      os.Getenv("PINECONE_API_KEY"),
@@ -328,8 +330,7 @@ func Example_legacyIntegratedIndex() {
 
 // ExampleClient_ConfigureIndex_replicaAutoscaling creates an index with dedicated read capacity
 // that autoscales between 1 and 2 replicas per shard, then widens the bounds. Dedicated read
-// capacity is billed while the index exists, and the organization must be enabled for replica
-// autoscaling.
+// capacity is billed while the index exists.
 func ExampleClient_ConfigureIndex_replicaAutoscaling() {
 	ctx := context.Background()
 

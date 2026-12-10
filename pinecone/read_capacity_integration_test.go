@@ -282,29 +282,3 @@ func TestReadCapacityConfigureWhileBusyIntegration(t *testing.T) {
 	}})
 	requireAPIError(t, err, "ABORTED")
 }
-
-// Needs an API key for an organization without replica autoscaling: set
-// PINECONE_TEST_DRN_AUTOSCALING_DISABLED=true and PINECONE_API_KEY to that key.
-func TestReadCapacityAutoNotEnabledIntegration(t *testing.T) {
-	pc := newReadCapacityTestClient(t)
-	if os.Getenv("PINECONE_TEST_DRN_AUTOSCALING_DISABLED") != "true" {
-		skipBlocked(t, "CI has no API key for an organization without replica autoscaling")
-	}
-	name := readCapacityTestIndexName("rc-auto-off")
-	_, err := pc.CreateServerlessIndex(context.Background(), &CreateServerlessIndexRequest{
-		Name:         name,
-		Dimension:    ptr(int32(setDimensionsForTestIndexes())),
-		Metric:       ptr(IndexMetricCosine),
-		Cloud:        CloudAWS,
-		Region:       "us-east-1",
-		ReadCapacity: autoReadCapacity(1, 2),
-	})
-	if err == nil {
-		t.Cleanup(func() {
-			if err := pc.DeleteIndex(context.Background(), name); err != nil {
-				t.Logf("cleanup: deleting index %s: %v", name, err)
-			}
-		})
-	}
-	requireAPIError(t, err, "FORBIDDEN")
-}

@@ -718,11 +718,9 @@ type ReadCapacityScaling struct {
 	// Manual is the manual scaling configuration, with a fixed number of replicas per shard.
 	Manual *ReadCapacityManualScaling `json:"manual,omitempty"`
 	// Auto is the replica autoscaling configuration: Pinecone moves the number of replicas per
-	// shard between MinReplicas and MaxReplicas as load changes. On requests, the organization
-	// must be enabled for replica autoscaling; otherwise the request fails with a [PineconeError]
-	// whose error code is FORBIDDEN. A request over a read node limit fails with the same error
-	// code. On a plan without dedicated read capacity, the request fails with INVALID_ARGUMENT
-	// instead.
+	// shard between MinReplicas and MaxReplicas as load changes. A request over a read node limit
+	// fails with a [PineconeError] whose error code is FORBIDDEN. On a plan without dedicated read
+	// capacity, the request fails with INVALID_ARGUMENT instead.
 	Auto *ReadCapacityAutoScaling `json:"auto,omitempty"`
 }
 
