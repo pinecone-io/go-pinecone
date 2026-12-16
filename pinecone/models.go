@@ -1773,7 +1773,7 @@ type Organization struct {
 
 // APIKey represents the details of an API key without the secret.
 type APIKey struct {
-	// The name of the API key.
+	// The name of the API key. Empty for some keys created before API keys had names.
 	Name string `json:"name"`
 
 	// The unique ID of the API key.

@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -20,15 +19,6 @@ import (
 const (
 	ApiKeyAuthScopes = "ApiKeyAuth.Scopes"
 )
-
-// DenseEmbedding A dense embedding of a single input
-type DenseEmbedding struct {
-	// Values The dense embedding values.
-	Values []float32 `json:"values"`
-
-	// VectorType Indicates whether this is a 'dense' or 'sparse' embedding.
-	VectorType VectorType `json:"vector_type"`
-}
 
 // Document Document for reranking
 type Document map[string]interface{}
@@ -48,9 +38,27 @@ type EmbedRequest struct {
 	Parameters *map[string]interface{} `json:"parameters,omitempty"`
 }
 
-// Embedding Embedding of a single input
+// Embedding The embedding of a single input. `vector_type` identifies the kind of embedding and decides which of the other properties are present:
+//
+// - `dense`: Carries `values`.
+// - `sparse`: Carries `sparse_values` and `sparse_indices`, and `sparse_tokens` when the request sets the `return_tokens` parameter.
+//
+// Every embedding in a response has the same `vector_type`. New vector types and new properties may be added. Clients should accept a `vector_type` not listed here, and ignore properties they don't recognize.
 type Embedding struct {
-	union json.RawMessage
+	// SparseIndices The sparse embedding indices. Present when `vector_type` is `sparse`.
+	SparseIndices *[]int64 `json:"sparse_indices,omitempty"`
+
+	// SparseTokens The normalized tokens used to create the sparse embedding. Present when `vector_type` is `sparse` and the request sets the `return_tokens` parameter to `true`.
+	SparseTokens *[]string `json:"sparse_tokens,omitempty"`
+
+	// SparseValues The sparse embedding values. Present when `vector_type` is `sparse`.
+	SparseValues *[]float32 `json:"sparse_values,omitempty"`
+
+	// Values The dense embedding values. Present when `vector_type` is `dense`.
+	Values *[]float32 `json:"values,omitempty"`
+
+	// VectorType The kind of embedding: `dense` or `sparse`. Clients should accept values not listed here.
+	VectorType VectorType `json:"vector_type"`
 }
 
 // EmbeddingsList Embeddings generated for the input.
@@ -64,7 +72,7 @@ type EmbeddingsList struct {
 	// Usage Usage statistics for the model inference.
 	Usage struct {
 		// TotalTokens Total number of tokens consumed across all inputs.
-		TotalTokens *int32 `json:"total_tokens,omitempty"`
+		TotalTokens int32 `json:"total_tokens"`
 	} `json:"usage"`
 
 	// VectorType Indicates whether the response data contains 'dense' or 'sparse' embeddings.
@@ -94,16 +102,19 @@ type ErrorResponse struct {
 	Status int `json:"status"`
 }
 
+// InvalidModelNameMessage defines model for InvalidModelNameMessage.
+type InvalidModelNameMessage = string
+
 // ModelInfo Represents the model configuration including model type, supported parameters, and other model details.
 type ModelInfo struct {
-	// DefaultDimension The default embedding model dimension (applies to dense embedding models only).
+	// DefaultDimension The default embedding model dimension. Present on dense embedding models.
 	DefaultDimension *int32 `json:"default_dimension,omitempty"`
 
 	// MaxBatchSize The maximum batch size (number of sequences) supported by the model.
-	MaxBatchSize *int32 `json:"max_batch_size,omitempty"`
+	MaxBatchSize int32 `json:"max_batch_size"`
 
 	// MaxSequenceLength The maximum tokens per sequence supported by the model.
-	MaxSequenceLength *int32 `json:"max_sequence_length,omitempty"`
+	MaxSequenceLength int32 `json:"max_sequence_length"`
 
 	// Modalities The kinds of input the model accepts, in no particular order. Text-only models list `["text"]`.
 	//
@@ -114,15 +125,15 @@ type ModelInfo struct {
 	Model string `json:"model"`
 
 	// ProviderName The name of the provider of the model.
-	ProviderName *string `json:"provider_name,omitempty"`
+	ProviderName string `json:"provider_name"`
 
 	// ShortDescription A summary of the model.
 	ShortDescription string `json:"short_description"`
 
-	// SupportedDimensions The list of supported dimensions for the model (applies to dense embedding models only).
+	// SupportedDimensions The list of supported dimensions for the model. Present on some dense embedding models.
 	SupportedDimensions *[]int32 `json:"supported_dimensions,omitempty"`
 
-	// SupportedMetrics The distance metrics supported by the model for similarity search.
+	// SupportedMetrics The distance metrics supported by the model for similarity search. Present on embedding models.
 	SupportedMetrics *ModelInfoSupportedMetrics `json:"supported_metrics,omitempty"`
 
 	// SupportedOn The APIs and index types this model works with.
@@ -137,23 +148,27 @@ type ModelInfo struct {
 	// SupportedParameters List of parameters supported by the model.
 	SupportedParameters []ModelInfoSupportedParameter `json:"supported_parameters"`
 
-	// Type The type of model (e.g. 'embed' or 'rerank').
+	// Type The type of model.
+	//
+	// Possible values: `embed` or `rerank`. Clients should accept values not listed here, because more may be added.
 	Type string `json:"type"`
 
-	// VectorType Whether the embedding model produces 'dense' or 'sparse' embeddings.
+	// VectorType Whether the embedding model produces dense or sparse embeddings. Present on embedding models.
+	//
+	// Possible values: `dense` or `sparse`. Clients should accept values not listed here.
 	VectorType *string `json:"vector_type,omitempty"`
 }
 
 // ModelInfoList The list of available models.
 type ModelInfoList struct {
-	// Models List of available models.
-	Models *[]ModelInfo `json:"models,omitempty"`
+	// Models List of available models. Empty when no model matches the filters.
+	Models []ModelInfo `json:"models"`
 }
 
 // ModelInfoMetric Possible values: `cosine`, `euclidean`, or `dotproduct`.
 type ModelInfoMetric = string
 
-// ModelInfoSupportedMetrics The distance metrics supported by the model for similarity search.
+// ModelInfoSupportedMetrics The distance metrics supported by the model for similarity search. Present on embedding models.
 type ModelInfoSupportedMetrics = []ModelInfoMetric
 
 // ModelInfoSupportedParameter Describes a parameter supported by the model, including parameter value constraints.
@@ -183,16 +198,18 @@ type ModelInfoSupportedParameter struct {
 	// If 'numeric_range', then 'min' and 'max' will be set, then the value specified must adhere to the value_type and must fall within the `[min, max]` range (inclusive).
 	//
 	// If 'any' then any value is allowed, as long as it adheres to the value_type.
+	//
+	// Clients should accept values not listed here.
 	Type string `json:"type"`
 
-	// ValueType The type of value the parameter accepts, e.g. 'string', 'integer', 'float', or 'boolean'.
+	// ValueType The type of value the parameter accepts: 'string', 'integer', or 'boolean'. Clients should accept values not listed here.
 	ValueType string `json:"value_type"`
 }
 
 // RankedDocument A ranked document with a relevance score and an index position.
 type RankedDocument struct {
-	// Document Document for reranking
-	Document *Document `json:"document,omitempty"`
+	// Document The document from the request, returned when `return_documents` is `true`. It carries the request document's keys, and its values can be of any JSON type. Some models remove control characters from the string values of `rank_fields` before ranking, and return those values without them.
+	Document *RerankResultDocument `json:"document,omitempty"`
 
 	// Index The index position of the document from the original request.
 	Index int `json:"index"`
@@ -238,26 +255,14 @@ type RerankResult struct {
 	// Usage Usage statistics for the model inference.
 	Usage struct {
 		// RerankUnits The number of rerank units consumed by this operation.
-		RerankUnits *int32 `json:"rerank_units,omitempty"`
+		RerankUnits int32 `json:"rerank_units"`
 	} `json:"usage"`
 }
 
-// SparseEmbedding A sparse embedding of a single input
-type SparseEmbedding struct {
-	// SparseIndices The sparse embedding indices.
-	SparseIndices []int64 `json:"sparse_indices"`
+// RerankResultDocument The document from the request, returned when `return_documents` is `true`. It carries the request document's keys, and its values can be of any JSON type. Some models remove control characters from the string values of `rank_fields` before ranking, and return those values without them.
+type RerankResultDocument map[string]interface{}
 
-	// SparseTokens The normalized tokens used to create the sparse embedding.
-	SparseTokens *[]string `json:"sparse_tokens,omitempty"`
-
-	// SparseValues The sparse embedding values.
-	SparseValues []float32 `json:"sparse_values"`
-
-	// VectorType Indicates whether this is a 'dense' or 'sparse' embedding.
-	VectorType VectorType `json:"vector_type"`
-}
-
-// VectorType Indicates whether this is a 'dense' or 'sparse' embedding.
+// VectorType The kind of embedding: `dense` or `sparse`. Clients should accept values not listed here.
 type VectorType = string
 
 // EmbedParams defines parameters for Embed.
@@ -298,95 +303,6 @@ type EmbedJSONRequestBody = EmbedRequest
 
 // RerankJSONRequestBody defines body for Rerank for application/json ContentType.
 type RerankJSONRequestBody = RerankRequest
-
-// AsDenseEmbedding returns the union data inside the Embedding as a DenseEmbedding
-func (t Embedding) AsDenseEmbedding() (DenseEmbedding, error) {
-	var body DenseEmbedding
-	err := json.Unmarshal(t.union, &body)
-	return body, err
-}
-
-// FromDenseEmbedding overwrites any union data inside the Embedding as the provided DenseEmbedding
-func (t *Embedding) FromDenseEmbedding(v DenseEmbedding) error {
-	v.VectorType = "dense"
-	b, err := json.Marshal(v)
-	t.union = b
-	return err
-}
-
-// MergeDenseEmbedding performs a merge with any union data inside the Embedding, using the provided DenseEmbedding
-func (t *Embedding) MergeDenseEmbedding(v DenseEmbedding) error {
-	v.VectorType = "dense"
-	b, err := json.Marshal(v)
-	if err != nil {
-		return err
-	}
-
-	merged, err := runtime.JSONMerge(t.union, b)
-	t.union = merged
-	return err
-}
-
-// AsSparseEmbedding returns the union data inside the Embedding as a SparseEmbedding
-func (t Embedding) AsSparseEmbedding() (SparseEmbedding, error) {
-	var body SparseEmbedding
-	err := json.Unmarshal(t.union, &body)
-	return body, err
-}
-
-// FromSparseEmbedding overwrites any union data inside the Embedding as the provided SparseEmbedding
-func (t *Embedding) FromSparseEmbedding(v SparseEmbedding) error {
-	v.VectorType = "sparse"
-	b, err := json.Marshal(v)
-	t.union = b
-	return err
-}
-
-// MergeSparseEmbedding performs a merge with any union data inside the Embedding, using the provided SparseEmbedding
-func (t *Embedding) MergeSparseEmbedding(v SparseEmbedding) error {
-	v.VectorType = "sparse"
-	b, err := json.Marshal(v)
-	if err != nil {
-		return err
-	}
-
-	merged, err := runtime.JSONMerge(t.union, b)
-	t.union = merged
-	return err
-}
-
-func (t Embedding) Discriminator() (string, error) {
-	var discriminator struct {
-		Discriminator string `json:"vector_type"`
-	}
-	err := json.Unmarshal(t.union, &discriminator)
-	return discriminator.Discriminator, err
-}
-
-func (t Embedding) ValueByDiscriminator() (interface{}, error) {
-	discriminator, err := t.Discriminator()
-	if err != nil {
-		return nil, err
-	}
-	switch discriminator {
-	case "dense":
-		return t.AsDenseEmbedding()
-	case "sparse":
-		return t.AsSparseEmbedding()
-	default:
-		return nil, errors.New("unknown discriminator value: " + discriminator)
-	}
-}
-
-func (t Embedding) MarshalJSON() ([]byte, error) {
-	b, err := t.union.MarshalJSON()
-	return b, err
-}
-
-func (t *Embedding) UnmarshalJSON(b []byte) error {
-	err := t.union.UnmarshalJSON(b)
-	return err
-}
 
 // RequestEditorFn  is the function signature for the RequestEditor callback function
 type RequestEditorFn func(ctx context.Context, req *http.Request) error

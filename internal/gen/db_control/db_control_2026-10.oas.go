@@ -37,6 +37,11 @@ const (
 	Managed ManagedDeploymentDeploymentType = "managed"
 )
 
+// Defines values for MediaFieldType.
+const (
+	Media MediaFieldType = "media"
+)
+
 // Defines values for MetadataSchemaFieldsFilterable.
 const (
 	True MetadataSchemaFieldsFilterable = true
@@ -113,7 +118,7 @@ type BackupModel struct {
 	// Status Current status of the backup.
 	Status string `json:"status"`
 
-	// Tags Custom user tags added to an index, at most 20 per index. Keys must be 80 characters or less and alphanumeric, '_', or '-'. Values must be 120 characters or less and consist of printable ASCII characters or spaces. To unset a key, set the value to be an empty string. `null` in responses when the index has no tags.
+	// Tags Custom user tags added to an index, at most 20 per index. Keys must be 80 characters or less and alphanumeric, '_', or '-'. Values must be 120 characters or less and consist of printable ASCII characters or spaces. To unset a key, set the value to be an empty string. In a request to create or configure an index, omitting `tags` or sending `null` or `{}` leaves the tags unchanged: a new index has no tags, and a configured index keeps its tags. An index created from a backup or converted from another index without `tags`, or with `null`, gets the source's tags. `null` in responses when the index has no tags.
 	Tags *IndexTags `json:"tags"`
 }
 
@@ -303,7 +308,7 @@ type ConfigureIndexRequest struct {
 	// Schema Schema updates to apply to an existing index. Only `semantic_text` field parameters, on a legacy integrated index created via create-for-model, can be updated after index creation. The model itself cannot be changed once set; only `write_parameters` and `read_parameters` may be updated if the model stays the same. The `embed` and `sparse_embed` configurations of a `string` field are fixed at creation and cannot be updated.
 	Schema *PatchIndexSchema `json:"schema,omitempty"`
 
-	// Tags Custom user tags added to an index, at most 20 per index. Keys must be 80 characters or less and alphanumeric, '_', or '-'. Values must be 120 characters or less and consist of printable ASCII characters or spaces. To unset a key, set the value to be an empty string. `null` in responses when the index has no tags.
+	// Tags Custom user tags added to an index, at most 20 per index. Keys must be 80 characters or less and alphanumeric, '_', or '-'. Values must be 120 characters or less and consist of printable ASCII characters or spaces. To unset a key, set the value to be an empty string. In a request to create or configure an index, omitting `tags` or sending `null` or `{}` leaves the tags unchanged: a new index has no tags, and a configured index keeps its tags. An index created from a backup or converted from another index without `tags`, or with `null`, gets the source's tags. `null` in responses when the index has no tags.
 	Tags *IndexTags `json:"tags"`
 }
 
@@ -389,12 +394,12 @@ type ConvertIndexRequest struct {
 	// ReadCapacity By default the index will be created with read capacity mode `OnDemand`, for managed and BYOC indexes alike. The exception is a BYOC environment that supports only `Dedicated` read capacity: there, `OnDemand`, sent or defaulted, returns `400`, so send `Dedicated`. If you prefer to allocate dedicated read nodes for your workload, you must specify mode `Dedicated` and additional configurations for `node_type`, `shards`, and `scaling`. A key other than `mode` and `dedicated` is rejected with an error that names it.
 	ReadCapacity *ReadCapacity `json:"read_capacity,omitempty"`
 
-	// Schema The fields the index searches over: dense vectors, sparse vectors, and string fields searched by full-text search or by embeddings Pinecone derives from their text.
+	// Schema The fields the index searches over: dense vectors, sparse vectors, string fields searched by full-text search or by embeddings Pinecone derives from their text, and a media field whose text and files Pinecone embeds.
 	//
-	// An index has one dense vector slot and one sparse vector slot: at most one field can be a `dense_vector` field or declare `embed`, and at most one can be a `sparse_vector` field or declare `sparse_embed`. Metadata isn't declared in the schema; it's indexed automatically from the documents you upsert.
+	// An index has one dense vector slot and one sparse vector slot: at most one field can be a `dense_vector` field, a `media` field, or a field that declares `embed`, and at most one can be a `sparse_vector` field or declare `sparse_embed`. Metadata isn't declared in the schema; it's indexed automatically from the documents you upsert.
 	Schema CreateIndexSchema `json:"schema"`
 
-	// Tags Custom user tags added to an index, at most 20 per index. Keys must be 80 characters or less and alphanumeric, '_', or '-'. Values must be 120 characters or less and consist of printable ASCII characters or spaces. To unset a key, set the value to be an empty string. `null` in responses when the index has no tags.
+	// Tags Custom user tags added to an index, at most 20 per index. Keys must be 80 characters or less and alphanumeric, '_', or '-'. Values must be 120 characters or less and consist of printable ASCII characters or spaces. To unset a key, set the value to be an empty string. In a request to create or configure an index, omitting `tags` or sending `null` or `{}` leaves the tags unchanged: a new index has no tags, and a configured index keeps its tags. An index created from a backup or converted from another index without `tags`, or with `null`, gets the source's tags. `null` in responses when the index has no tags.
 	Tags *IndexTags `json:"tags"`
 }
 
@@ -462,9 +467,13 @@ type CreateEmbedConfig struct {
 	ProcessingLocation *string `json:"processing_location,omitempty"`
 
 	// ReadParameters Model-specific parameters applied when embedding search query text, such as `truncate`. Omitted parameters take the model's defaults.
+	//
+	// Set `raw_input: true` to embed the query text exactly as written. It can't be set together with `task_type`.
 	ReadParameters *map[string]interface{} `json:"read_parameters,omitempty"`
 
 	// WriteParameters Model-specific parameters applied when embedding document text, such as `truncate`. Omitted parameters take the model's defaults.
+	//
+	// Set `raw_input: true` to embed the text exactly as written, with no task instruction added. `raw_input` is accepted only by models that take `task_type`, such as `gemini-embedding-2`, and can't be set together with `task_type`. When `write_parameters` sets it, queries are embedded as written too unless `read_parameters` sets `raw_input: false`, and `read_parameters` can't set `task_type`.
 	WriteParameters *map[string]interface{} `json:"write_parameters,omitempty"`
 }
 
@@ -519,7 +528,7 @@ type CreateIndexForModelRequest struct {
 	// Schema Schema for the behavior of Pinecone's internal metadata index. By default, all metadata is indexed; when `schema` is present, only fields which are present in the `fields` object with a `filterable: true` are indexed. Note that `filterable: false` is not currently supported.
 	Schema *MetadataSchema `json:"schema,omitempty"`
 
-	// Tags Custom user tags added to an index, at most 20 per index. Keys must be 80 characters or less and alphanumeric, '_', or '-'. Values must be 120 characters or less and consist of printable ASCII characters or spaces. To unset a key, set the value to be an empty string. `null` in responses when the index has no tags.
+	// Tags Custom user tags added to an index, at most 20 per index. Keys must be 80 characters or less and alphanumeric, '_', or '-'. Values must be 120 characters or less and consist of printable ASCII characters or spaces. To unset a key, set the value to be an empty string. In a request to create or configure an index, omitting `tags` or sending `null` or `{}` leaves the tags unchanged: a new index has no tags, and a configured index keeps its tags. An index created from a backup or converted from another index without `tags`, or with `null`, gets the source's tags. `null` in responses when the index has no tags.
 	Tags *IndexTags `json:"tags"`
 }
 
@@ -542,7 +551,7 @@ type CreateIndexFromBackupRequest struct {
 	// ReadCapacity By default the index will be created with read capacity mode `OnDemand`, for managed and BYOC indexes alike. The exception is a BYOC environment that supports only `Dedicated` read capacity: there, `OnDemand`, sent or defaulted, returns `400`, so send `Dedicated`. If you prefer to allocate dedicated read nodes for your workload, you must specify mode `Dedicated` and additional configurations for `node_type`, `shards`, and `scaling`. A key other than `mode` and `dedicated` is rejected with an error that names it.
 	ReadCapacity *ReadCapacity `json:"read_capacity,omitempty"`
 
-	// Tags Custom user tags added to an index, at most 20 per index. Keys must be 80 characters or less and alphanumeric, '_', or '-'. Values must be 120 characters or less and consist of printable ASCII characters or spaces. To unset a key, set the value to be an empty string. `null` in responses when the index has no tags.
+	// Tags Custom user tags added to an index, at most 20 per index. Keys must be 80 characters or less and alphanumeric, '_', or '-'. Values must be 120 characters or less and consist of printable ASCII characters or spaces. To unset a key, set the value to be an empty string. In a request to create or configure an index, omitting `tags` or sending `null` or `{}` leaves the tags unchanged: a new index has no tags, and a configured index keeps its tags. An index created from a backup or converted from another index without `tags`, or with `null`, gets the source's tags. `null` in responses when the index has no tags.
 	Tags *IndexTags `json:"tags"`
 }
 
@@ -579,18 +588,18 @@ type CreateIndexRequest struct {
 	// ReadCapacity By default the index will be created with read capacity mode `OnDemand`, for managed and BYOC indexes alike. The exception is a BYOC environment that supports only `Dedicated` read capacity: there, `OnDemand`, sent or defaulted, returns `400`, so send `Dedicated`. If you prefer to allocate dedicated read nodes for your workload, you must specify mode `Dedicated` and additional configurations for `node_type`, `shards`, and `scaling`. A key other than `mode` and `dedicated` is rejected with an error that names it.
 	ReadCapacity *ReadCapacity `json:"read_capacity,omitempty"`
 
-	// Schema The fields the index searches over: dense vectors, sparse vectors, and string fields searched by full-text search or by embeddings Pinecone derives from their text.
+	// Schema The fields the index searches over: dense vectors, sparse vectors, string fields searched by full-text search or by embeddings Pinecone derives from their text, and a media field whose text and files Pinecone embeds.
 	//
-	// An index has one dense vector slot and one sparse vector slot: at most one field can be a `dense_vector` field or declare `embed`, and at most one can be a `sparse_vector` field or declare `sparse_embed`. Metadata isn't declared in the schema; it's indexed automatically from the documents you upsert.
+	// An index has one dense vector slot and one sparse vector slot: at most one field can be a `dense_vector` field, a `media` field, or a field that declares `embed`, and at most one can be a `sparse_vector` field or declare `sparse_embed`. Metadata isn't declared in the schema; it's indexed automatically from the documents you upsert.
 	Schema CreateIndexSchema `json:"schema"`
 
-	// Tags Custom user tags added to an index, at most 20 per index. Keys must be 80 characters or less and alphanumeric, '_', or '-'. Values must be 120 characters or less and consist of printable ASCII characters or spaces. To unset a key, set the value to be an empty string. `null` in responses when the index has no tags.
+	// Tags Custom user tags added to an index, at most 20 per index. Keys must be 80 characters or less and alphanumeric, '_', or '-'. Values must be 120 characters or less and consist of printable ASCII characters or spaces. To unset a key, set the value to be an empty string. In a request to create or configure an index, omitting `tags` or sending `null` or `{}` leaves the tags unchanged: a new index has no tags, and a configured index keeps its tags. An index created from a backup or converted from another index without `tags`, or with `null`, gets the source's tags. `null` in responses when the index has no tags.
 	Tags *IndexTags `json:"tags"`
 }
 
-// CreateIndexSchema The fields the index searches over: dense vectors, sparse vectors, and string fields searched by full-text search or by embeddings Pinecone derives from their text.
+// CreateIndexSchema The fields the index searches over: dense vectors, sparse vectors, string fields searched by full-text search or by embeddings Pinecone derives from their text, and a media field whose text and files Pinecone embeds.
 //
-// An index has one dense vector slot and one sparse vector slot: at most one field can be a `dense_vector` field or declare `embed`, and at most one can be a `sparse_vector` field or declare `sparse_embed`. Metadata isn't declared in the schema; it's indexed automatically from the documents you upsert.
+// An index has one dense vector slot and one sparse vector slot: at most one field can be a `dense_vector` field, a `media` field, or a field that declares `embed`, and at most one can be a `sparse_vector` field or declare `sparse_embed`. Metadata isn't declared in the schema; it's indexed automatically from the documents you upsert.
 type CreateIndexSchema struct {
 	// Fields A map of field names to field configurations. Names are at most 64 bytes and can't start with `$`. Names starting with `_` are reserved; to create a vector index with the reserved `_values` and `_sparse_values` fields, see [Adopt the Documents API](https://docs.pinecone.io/guides/index-data/adopt-the-documents-api#what-this-means-for-your-existing-code).
 	Fields map[string]CreateIndexSchemaField `json:"fields"`
@@ -599,6 +608,33 @@ type CreateIndexSchema struct {
 // CreateIndexSchemaField The configuration of a single field. `type` determines how the field is stored and searched.
 type CreateIndexSchemaField struct {
 	union json.RawMessage
+}
+
+// CreateMediaEmbedConfig Embedding configuration for a `media` field. Pinecone embeds each document's value when documents are upserted or updated, and the query when a search scores the field with an `embed` scoring method.
+//
+// `model` is required, and must be a model whose `modalities` in `GET /models` include a file type, such as `image`. Other keys take the model's defaults. Fixed at creation.
+type CreateMediaEmbedConfig struct {
+	// Dimension The dimension of the embedding vectors. Defaults to the model's default dimension. `GET /models` lists each model's supported dimensions.
+	Dimension *int32 `json:"dimension,omitempty"`
+
+	// Metric The distance metric used for similarity search. Defaults to the model's default metric. `gemini-embedding-2` takes `cosine` only.
+	//
+	// Possible values: `cosine`, `dotproduct`, or `euclidean`.
+	Metric *string `json:"metric,omitempty"`
+
+	// Model The name of a hosted multimodal embedding model, such as `gemini-embedding-2`. List the models that read files with `GET /models?modality=image` or `GET /models?modality=pdf`.
+	Model string `json:"model"`
+
+	// ProcessingLocation Where the model processes your data. Defaults to the model's default processing location.
+	//
+	// Supported processing locations depend on the model and your plan. See [Processing locations](https://docs.pinecone.io/guides/index-data/processing-locations).
+	ProcessingLocation *string `json:"processing_location,omitempty"`
+
+	// ReadParameters Model-specific parameters applied when embedding the query, such as `truncate`; `task_type` is not recommended. Omitted parameters take the model's defaults. `raw_input` works as in `write_parameters`.
+	ReadParameters *map[string]interface{} `json:"read_parameters,omitempty"`
+
+	// WriteParameters Model-specific parameters applied when embedding document values, such as `truncate`; `task_type` is not recommended. Omitted parameters take the model's defaults. Set `raw_input: true` to send adjacent text parts as written instead of separated by a newline; it follows the same rules as `raw_input` on a `string` field's `embed`.
+	WriteParameters *map[string]interface{} `json:"write_parameters,omitempty"`
 }
 
 // CreateSparseEmbedConfig Learned-sparse embedding configuration for a `string` field. Pinecone embeds the field's text when documents are upserted or updated, and the query text when a search scores the field with a `sparse_embed` scoring method.
@@ -655,6 +691,20 @@ type ErrorResponse struct {
 		// - `api_version`: the API version of the request.
 		// - `minimum_api_version`: the earliest generally available API version that can act on the resource, in the form used by the `X-Pinecone-Api-Version` header. Every later generally available API version can too. Left out when no generally available API version can.
 		// - `preview_api_version`: the earliest early-access API version that can act on the resource, in the same form. Left out when no early-access API version can. Set independently of `minimum_api_version`; both may be set.
+		// - `field_path`: the dotted JSON path of the request field the error is about, from the request body's root, such as `read_capacity.dedicated.auto.max_replicas`.
+		// - `expected_type`: the JSON type the field takes: `string`, `integer`, `number`, `boolean`, `array`, `object` or `null`.
+		// - `actual_type`: the JSON type the request sent, named as in `expected_type`.
+		// - `actual_value`: the value the request sent in `field_path`.
+		// - `minimum`: the smallest value the field takes, inclusive.
+		// - `maximum`: the largest value the field takes, inclusive.
+		// - `related_field_path`: the dotted JSON path of the field that `field_path` conflicts with.
+		// - `relation`: how `field_path` must relate to `related_field_path`: `greater_than`, or `excluded_by` when the value of `related_field_path` rules `field_path` out.
+		// - `related_value`: the value of `related_field_path`.
+		// - `quota`: the quota's name: `dedicated_read_nodes_per_index` or `dedicated_read_nodes_per_project`. More may be added.
+		// - `limit`: the quota's limit, in the unit `quota` counts.
+		// - `requested`: the total `quota` would count once the request is applied, in the same unit as `limit`. For a per-project quota it includes the project's other indexes.
+		// - `index`: the name of the index the request creates or changes.
+		// - `feature`: the name of the feature the organization isn't entitled to.
 		Details *map[string]interface{} `json:"details,omitempty"`
 
 		// Message A human-readable description of the error. Message text in examples is illustrative: the server may send different wording, and wording can change without notice. Branch on `code`, and on `reason` where present, never on `message`.
@@ -664,6 +714,12 @@ type ErrorResponse struct {
 		//
 		// Possible values:
 		// - `RESOURCE_INCOMPATIBLE_WITH_API_VERSION` (`FAILED_PRECONDITION`): the resource uses features this API version can't represent. Retrying with the same API version fails; use a version from `details.minimum_api_version` or `details.preview_api_version`. When neither is set, no public API version can act on the resource yet. `details`: `api_version`, `minimum_api_version`, `preview_api_version`.
+		// - `FIELD_REQUIRED` (`INVALID_ARGUMENT`): a required request field or block is missing or `null`. When several are missing, `details.field_path` names the first and the message names them all. `details`: `field_path`.
+		// - `INVALID_FIELD_TYPE` (`INVALID_ARGUMENT`): a request field holds the wrong JSON type. `details`: `field_path`, `expected_type`, `actual_type`.
+		// - `FIELD_VALUE_OUT_OF_RANGE` (`INVALID_ARGUMENT`): a well-typed request field holds a value outside its allowed range on its own. `details`: `field_path`, `actual_value`, and `minimum`, `maximum` or both.
+		// - `FIELD_VALUES_CONFLICT` (`INVALID_ARGUMENT`): two request fields are each valid on their own but not together, such as `auto.max_replicas` not greater than `auto.min_replicas`, or a `manual` block sent with `scaling: Auto`. `details`: `field_path`, `related_field_path`, `relation`, and `actual_value` and `related_value` where the fields have values.
+		// - `ALLOCATION_QUOTA_EXCEEDED` (`RESOURCE_EXHAUSTED`, HTTP status `403`): the request would take a capacity allocation, such as dedicated read nodes, over its quota. Retrying the same request fails; it succeeds once the request asks for less, other usage is released, or the quota is raised. `details`: `quota`, `limit`, `requested`, `index`.
+		// - `FEATURE_NOT_ENABLED` (`FORBIDDEN`): the organization isn't entitled to a feature the request uses. Retrying the same request fails; send a request that doesn't use the feature, or contact support to enable it. `details`: `feature`.
 		Reason *string `json:"reason,omitempty"`
 	} `json:"error"`
 
@@ -861,7 +917,7 @@ type IndexModel struct {
 		State string `json:"state"`
 	} `json:"status"`
 
-	// Tags Custom user tags added to an index, at most 20 per index. Keys must be 80 characters or less and alphanumeric, '_', or '-'. Values must be 120 characters or less and consist of printable ASCII characters or spaces. To unset a key, set the value to be an empty string. `null` in responses when the index has no tags.
+	// Tags Custom user tags added to an index, at most 20 per index. Keys must be 80 characters or less and alphanumeric, '_', or '-'. Values must be 120 characters or less and consist of printable ASCII characters or spaces. To unset a key, set the value to be an empty string. In a request to create or configure an index, omitting `tags` or sending `null` or `{}` leaves the tags unchanged: a new index has no tags, and a configured index keeps its tags. An index created from a backup or converted from another index without `tags`, or with `null`, gets the source's tags. `null` in responses when the index has no tags.
 	Tags *IndexTags `json:"tags"`
 }
 
@@ -878,6 +934,7 @@ type IndexSchema struct {
 // - `dense_vector`: Dense vectors. Carries `dimension` and `metric`.
 // - `sparse_vector`: Sparse vectors.
 // - `string`: Text. A search field carries one or more of `full_text_search`, `embed`, and `sparse_embed`, plus `store_text`; a string field used for metadata only carries `filterable` instead.
+// - `media`: Text, files, or a list of both, embedded into one dense vector. Carries `embed`, and `mime_types` when the field limits the file types it accepts.
 // - `string_list`, `float`, `boolean`: Metadata fields. Carry `filterable`.
 // - `semantic_text`: The embedded text field of an integrated index created with `create_index_for_model` (the records API). Carries `model`, `dimension`, `metric`, `write_parameters`, and `read_parameters`. Document indexes declare embedding on a `string` field with `embed` or `sparse_embed` instead.
 // - `integer`: A legacy metadata field type from indexes created before numeric values were normalized to `float`. Carries `filterable`.
@@ -892,7 +949,7 @@ type IndexSchemaField struct {
 	// Dimension The number of dimensions of the field's dense vectors. Present on `dense_vector` and `semantic_text` fields. On a `semantic_text` field whose model produces sparse vectors it is `0`, or `null` on some older indexes.
 	Dimension *int32 `json:"dimension"`
 
-	// Embed The dense embedding configuration of a `string` field, as resolved when the index was created: the values set in the create request, with every omitted one filled from the model's defaults. Present when the field was created with `embed`.
+	// Embed The dense embedding configuration of a `string` or `media` field, as resolved when the index was created: the values set in the create request, with every omitted one filled from the model's defaults. Present on a `string` field created with `embed`, and on every `media` field.
 	Embed *ResponseEmbedConfig `json:"embed,omitempty"`
 
 	// Filterable Whether this field is indexed for metadata filtering. Present on metadata fields, including a `string` field with no search configuration.
@@ -906,6 +963,9 @@ type IndexSchemaField struct {
 	// Possible values: `cosine`, `dotproduct`, or `euclidean`.
 	Metric *string `json:"metric,omitempty"`
 
+	// MimeTypes The file types a `media` field accepts. Present only when the field was created with `mime_types`; when absent, the field accepts every file type its model reads.
+	MimeTypes *[]string `json:"mime_types,omitempty"`
+
 	// Model The hosted embedding model that embeds the text of a `semantic_text` field.
 	Model *string `json:"model,omitempty"`
 
@@ -918,14 +978,14 @@ type IndexSchemaField struct {
 	// StoreText Whether the text of a `string` field is stored. `true` means the text is stored and indexed for full-text search; `false` means it is embedded without being stored.
 	StoreText *bool `json:"store_text,omitempty"`
 
-	// Type The field type: `dense_vector`, `sparse_vector`, `string`, `string_list`, `float`, `boolean`, `semantic_text`, or `integer`. Absent on legacy metadata fields. Clients should accept values not listed here.
+	// Type The field type: `dense_vector`, `sparse_vector`, `string`, `media`, `string_list`, `float`, `boolean`, `semantic_text`, or `integer`. Absent on legacy metadata fields. Clients should accept values not listed here.
 	Type *string `json:"type,omitempty"`
 
 	// WriteParameters Model-specific parameters a `semantic_text` field applies at write time, such as `input_type`.
 	WriteParameters *map[string]interface{} `json:"write_parameters"`
 }
 
-// IndexTags Custom user tags added to an index, at most 20 per index. Keys must be 80 characters or less and alphanumeric, '_', or '-'. Values must be 120 characters or less and consist of printable ASCII characters or spaces. To unset a key, set the value to be an empty string. `null` in responses when the index has no tags.
+// IndexTags Custom user tags added to an index, at most 20 per index. Keys must be 80 characters or less and alphanumeric, '_', or '-'. Values must be 120 characters or less and consist of printable ASCII characters or spaces. To unset a key, set the value to be an empty string. In a request to create or configure an index, omitting `tags` or sending `null` or `{}` leaves the tags unchanged: a new index has no tags, and a configured index keeps its tags. An index created from a backup or converted from another index without `tags`, or with `null`, gets the source's tags. `null` in responses when the index has no tags.
 type IndexTags map[string]string
 
 // ManagedDeployment Deployment configuration for a serverless (managed) index. Serverless indexes scale automatically and you are billed only for the resources you use. This deployment type also covers full-text search indexes, which are serverless under the hood.
@@ -947,6 +1007,32 @@ type ManagedDeployment struct {
 
 // ManagedDeploymentDeploymentType Identifies this as a managed (serverless) deployment. Must be `managed`.
 type ManagedDeploymentDeploymentType string
+
+// MediaField A media field. Each document's value is text, a file such as an image or a PDF, or an ordered list of text and files, and Pinecone embeds the whole value into one dense vector with a hosted multimodal embedding model. Search it with an `embed` scoring method, whose query takes the same forms.
+//
+// A media field takes the index's one dense vector slot, so the index can't also have a `dense_vector` field or a `string` field that declares `embed`. An index has at most one media field. A media field isn't indexed for full-text search, so it can't declare `full_text_search`, `store_text` or `sparse_embed`: declare a separate `string` field for text you want to search by keyword. BYOC indexes can't have a media field.
+//
+// Pinecone keeps each file's type and SHA-256 hash, not its bytes, so fetch and search return a file as its `mime_type` and `sha256`.
+//
+// Fixed at creation.
+type MediaField struct {
+	// Description Optional description for this field, at most 256 bytes.
+	Description *string `json:"description,omitempty"`
+
+	// Embed Embedding configuration for a `media` field. Pinecone embeds each document's value when documents are upserted or updated, and the query when a search scores the field with an `embed` scoring method.
+	//
+	// `model` is required, and must be a model whose `modalities` in `GET /models` include a file type, such as `image`. Other keys take the model's defaults. Fixed at creation.
+	Embed CreateMediaEmbedConfig `json:"embed"`
+
+	// MimeTypes The file types the field accepts, such as `["image/jpeg", "image/png"]`. Every type must be one the model reads. A write or a query with a file of another type is refused with `MEDIA_TYPE_NOT_ALLOWED`. When omitted, the field accepts every file type the model reads. Text is always accepted.
+	MimeTypes *[]string `json:"mime_types,omitempty"`
+
+	// Type Identifies this as a media field. Must be `media`.
+	Type MediaFieldType `json:"type"`
+}
+
+// MediaFieldType Identifies this as a media field. Must be `media`.
+type MediaFieldType string
 
 // MetadataSchema Schema for the behavior of Pinecone's internal metadata index. By default, all metadata is indexed; when `schema` is present, only fields which are present in the `fields` object with a `filterable: true` are indexed. Note that `filterable: false` is not currently supported.
 type MetadataSchema struct {
@@ -1021,7 +1107,7 @@ type ReadCapacityDedicatedConfig struct {
 
 	// Scaling The scaling strategy to use. Available options:
 	// - `Manual`: you set the number of replicas per shard in `manual`.
-	// - `Auto`: Pinecone moves the number of replicas per shard between the bounds in `auto`. Your organization must be enabled for replica autoscaling; otherwise the request returns `403`.
+	// - `Auto`: Pinecone moves the number of replicas per shard between the bounds in `auto`.
 	//
 	// Send `manual` with `Manual`, or `auto` with `Auto`. A missing block, or a block that does not match `scaling`, is rejected.
 	Scaling string `json:"scaling"`
@@ -1063,7 +1149,7 @@ type ReadCapacityDedicatedPatchConfig struct {
 	// NodeType The type of machines to use. Available options: `b1` and `t1`.
 	NodeType *string `json:"node_type,omitempty"`
 
-	// Scaling The scaling strategy: `Manual` or `Auto`. Sending `Auto`, to turn autoscaling on or to change its bounds, requires an organization enabled for replica autoscaling; otherwise the request returns `403`.
+	// Scaling The scaling strategy: `Manual` or `Auto`.
 	Scaling *string `json:"scaling,omitempty"`
 
 	// Shards The number of shards to use. Changing it keeps the current scaling strategy.
@@ -1142,7 +1228,7 @@ type ReadCapacityStatus struct {
 	State string `json:"state"`
 }
 
-// ResponseEmbedConfig The dense embedding configuration of a `string` field, as resolved when the index was created: the values set in the create request, with every omitted one filled from the model's defaults. Present when the field was created with `embed`.
+// ResponseEmbedConfig The dense embedding configuration of a `string` or `media` field, as resolved when the index was created: the values set in the create request, with every omitted one filled from the model's defaults. Present on a `string` field created with `embed`, and on every `media` field.
 type ResponseEmbedConfig struct {
 	// Dimension The dimension of the embedding vectors.
 	Dimension int32 `json:"dimension"`
@@ -1152,16 +1238,16 @@ type ResponseEmbedConfig struct {
 	// Possible values: `cosine`, `dotproduct`, or `euclidean`.
 	Metric string `json:"metric"`
 
-	// Model The hosted dense embedding model that embeds the field's text and the query text of `embed` scoring methods.
+	// Model The hosted dense embedding model that embeds the field's values and the query of `embed` scoring methods.
 	Model string `json:"model"`
 
 	// ProcessingLocation Where the model processes the data.
 	ProcessingLocation *string `json:"processing_location,omitempty"`
 
-	// ReadParameters The model-specific parameters applied when embedding the query text of `embed` scoring methods, as resolved at creation: the parameters set in the create request merged with the model's defaults.
+	// ReadParameters The model-specific parameters applied when embedding the query of `embed` scoring methods, as resolved at creation: the parameters set in the create request merged with the model's defaults. Includes `raw_input: true` when queries are embedded exactly as written.
 	ReadParameters map[string]interface{} `json:"read_parameters"`
 
-	// WriteParameters The model-specific parameters applied when embedding document text, as resolved at creation: the parameters set in the create request merged with the model's defaults.
+	// WriteParameters The model-specific parameters applied when embedding document values, as resolved at creation: the parameters set in the create request merged with the model's defaults. Includes `raw_input: true` when values are embedded exactly as written.
 	WriteParameters map[string]interface{} `json:"write_parameters"`
 }
 
@@ -1255,7 +1341,7 @@ type RestoreJobModel struct {
 
 // ScalingConfigAuto The config to use for automatic replica scaling. Pinecone adds and removes replicas within `min_replicas` and `max_replicas` based on read load. A missing bound, or `shards` or any other unknown key inside `auto`, is rejected with an error that names the field.
 type ScalingConfigAuto struct {
-	// MaxReplicas The maximum number of replicas per shard. Autoscaling never scales above this value. Must be greater than `min_replicas`.
+	// MaxReplicas The maximum number of replicas per shard. Autoscaling never scales above this value. Must be greater than `min_replicas`; for a fixed replica count, use `Manual` scaling.
 	MaxReplicas int32 `json:"max_replicas"`
 
 	// MinReplicas The minimum number of replicas per shard. Autoscaling never scales below this value. Must be at least 1. To pause an index, use `Manual` scaling with `replicas` set to 0.
@@ -1696,6 +1782,34 @@ func (t *CreateIndexSchemaField) MergeStringField(v StringField) error {
 	return err
 }
 
+// AsMediaField returns the union data inside the CreateIndexSchemaField as a MediaField
+func (t CreateIndexSchemaField) AsMediaField() (MediaField, error) {
+	var body MediaField
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromMediaField overwrites any union data inside the CreateIndexSchemaField as the provided MediaField
+func (t *CreateIndexSchemaField) FromMediaField(v MediaField) error {
+	v.Type = "media"
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeMediaField performs a merge with any union data inside the CreateIndexSchemaField, using the provided MediaField
+func (t *CreateIndexSchemaField) MergeMediaField(v MediaField) error {
+	v.Type = "media"
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
 func (t CreateIndexSchemaField) Discriminator() (string, error) {
 	var discriminator struct {
 		Discriminator string `json:"type"`
@@ -1712,6 +1826,8 @@ func (t CreateIndexSchemaField) ValueByDiscriminator() (interface{}, error) {
 	switch discriminator {
 	case "dense_vector":
 		return t.AsDenseVectorField()
+	case "media":
+		return t.AsMediaField()
 	case "sparse_vector":
 		return t.AsSparseVectorField()
 	case "string":
@@ -5112,6 +5228,7 @@ type CreateBackupApiResponse struct {
 	JSON200      *BackupModel
 	JSON400      *ErrorResponse
 	JSON403      *ErrorResponse
+	JSON404      *ErrorResponse
 	JSON412      *ErrorResponse
 	JSON422      *ErrorResponse
 	JSON500      *ErrorResponse
@@ -6984,6 +7101,13 @@ func ParseCreateBackupApiResponse(rsp *http.Response) (*CreateBackupApiResponse,
 			return nil, err
 		}
 		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest ErrorResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 412:
 		var dest ErrorResponse

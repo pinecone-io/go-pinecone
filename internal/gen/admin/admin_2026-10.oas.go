@@ -24,14 +24,14 @@ const (
 
 // APIKey The details of an API key, without the secret.
 type APIKey struct {
-	// CreatedAt The date and time when the API key was created.
-	CreatedAt *time.Time `json:"created_at,omitempty"`
+	// CreatedAt The date and time the API key was created, or `null` if it wasn't recorded.
+	CreatedAt *time.Time `json:"created_at"`
 
 	// Id The unique ID of the API key.
 	Id openapi_types.UUID `json:"id"`
 
-	// Name The name of the API key.
-	Name string `json:"name"`
+	// Name The name of the API key. `null` for some keys created before API keys had names.
+	Name *string `json:"name"`
 
 	// ProjectId The ID of the project containing the API key.
 	ProjectId openapi_types.UUID `json:"project_id"`
@@ -275,12 +275,18 @@ type Organization struct {
 	Name string `json:"name"`
 
 	// PaymentStatus The current payment status of the organization.
+	//
+	// Possible values: `active`, `payment_pending`, `past_due`, `restricted`, `suspended`, `deactivated`, or `trial_expired`. Clients should accept values not listed here.
 	PaymentStatus string `json:"payment_status"`
 
 	// Plan The current plan the organization is on.
+	//
+	// Possible values: `free`, `builder`, `standard`, `standard_trial`, `enterprise`, `enterprise_trial`, `dedicated`, or `internal`. Clients should accept values not listed here.
 	Plan string `json:"plan"`
 
 	// SupportTier The support tier of the organization.
+	//
+	// Possible values: `free`, `developer`, `pro`, `enterprise`, `premium`, or `internal`. Clients should accept values not listed here.
 	SupportTier string `json:"support_tier"`
 }
 
@@ -297,8 +303,8 @@ type PaginationResponse struct {
 
 // Project The details of a project.
 type Project struct {
-	// CreatedAt The date and time when the project was created.
-	CreatedAt *time.Time `json:"created_at,omitempty"`
+	// CreatedAt The date and time when the project was created. `null` for some older projects.
+	CreatedAt *time.Time `json:"created_at"`
 
 	// ForceEncryptionWithCmek Whether to force encryption with a customer-managed encryption key (CMEK).
 	ForceEncryptionWithCmek bool `json:"force_encryption_with_cmek"`
@@ -4250,7 +4256,7 @@ func (r ListProjectApiKeysApiResponse) StatusCode() int {
 type CreateApiKeyApiResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
-	JSON201      *APIKeyWithSecret
+	JSON200      *APIKeyWithSecret
 	JSON400      *ErrorResponse
 	JSON401      *ErrorResponse
 	JSON403      *ErrorResponse
@@ -6384,12 +6390,12 @@ func ParseCreateApiKeyApiResponse(rsp *http.Response) (*CreateApiKeyApiResponse,
 	}
 
 	switch {
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
 		var dest APIKeyWithSecret
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
-		response.JSON201 = &dest
+		response.JSON200 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
 		var dest ErrorResponse

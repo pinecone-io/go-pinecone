@@ -2124,7 +2124,7 @@ func toOrganization(organization admin.Organization) *Organization {
 func toAPIKey(apiKey admin.APIKey) *APIKey {
 	return &APIKey{
 		Id:        apiKey.Id.String(),
-		Name:      apiKey.Name,
+		Name:      derefOrDefault(apiKey.Name, ""),
 		ProjectId: apiKey.ProjectId.String(),
 		Roles:     apiKey.Roles,
 		CreatedAt: apiKey.CreatedAt,

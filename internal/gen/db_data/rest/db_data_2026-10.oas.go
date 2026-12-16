@@ -134,6 +134,9 @@ type DeleteResponse = map[string]interface{}
 
 // DenseVectorScoring Score by dense vector similarity between `values` and a `dense_vector` field. Name the field with `fields` or `field`.
 type DenseVectorScoring struct {
+	// Alias A name for this clause, used as its key in `fusion.clauses`. Set `alias` on every clause in `score_by` or on none, and give each clause a different alias; a partial set, a duplicate, or an alias that is empty or only whitespace is rejected with `400`. Without `fusion`, `alias` is accepted only when `score_by` has one clause.
+	Alias *string `json:"alias,omitempty"`
+
 	// Field The one-field form of `fields`. Provide `field` or `fields` (one is required, not both).
 	Field *string `json:"field,omitempty"`
 
@@ -167,7 +170,7 @@ type DocumentFetchUsage struct {
 	ReadUnits int32 `json:"read_units"`
 }
 
-// DocumentFieldValue The value of a single document field. Scalar fields carry the same types as metadata ("must be a boolean, number, string, or array of strings"); a field declared in the index schema as `dense_vector` carries an array of numbers, and one declared `sparse_vector` carries a `SparseValues` object. Which names are vector fields is a property of the index, not of this request.
+// DocumentFieldValue The value of a single document field. Scalar fields carry the same types as metadata ("must be a boolean, number, string, or array of strings"); a field declared in the index schema as `dense_vector` carries an array of numbers, one declared `sparse_vector` carries a `SparseValues` object, and one declared `media` carries a `MediaValue`. Which names are vector or media fields is a property of the index, not of this request.
 type DocumentFieldValue = interface{}
 
 // DocumentListUsage Usage information for the `list_documents` operation.
@@ -179,7 +182,7 @@ type DocumentListUsage struct {
 	ReadUnits int32 `json:"read_units"`
 }
 
-// DocumentRecord A document: an `_id` plus field values. Fields in the index schema are validated against it, and other fields are stored as metadata and indexed for filtering. Each document, and each request, is at most 2 MB.
+// DocumentRecord A document: an `_id` plus field values. Fields in the index schema are validated against it, and other fields are stored as metadata and indexed for filtering. Each document is at most 2 MB, not counting the bytes of files in a `media` value. Each request is at most 2 MB, or 16 MiB, files included as base64, on an index with a `media` field. A larger request returns `413`.
 type DocumentRecord struct {
 	// Id The unique identifier for the document.
 	Id                   string                        `json:"_id"`
@@ -191,12 +194,65 @@ type DocumentScoringMethod struct {
 	union json.RawMessage
 }
 
-// DocumentSearchMatch A document match returned from a search operation, including the document ID, similarity score, and selected fields.
+// DocumentSearchClauseScore A match's rank and score in one `score_by` clause of a fused search, returned in `_clauses` when `fusion.include_scores` is `true`. `null` when the clause did not rank the match within its fusion window.
+type DocumentSearchClauseScore struct {
+	// Rank The match's 1-based position in this clause's ranking. This is the `rank` used to compute the fused `_score`.
+	Rank int32 `json:"rank"`
+
+	// Score The match's score from this clause alone, such as a BM25 score or a vector similarity. `null` when the score is not a finite number.
+	Score *float32 `json:"score"`
+}
+
+// DocumentSearchFusion How a search combines the rankings of several `score_by` clauses. Each clause ranks documents on its own, and the fused ranking orders documents by the sum, over the clauses that returned them, of `weight / (rank_constant + rank)`, where `rank` is the document's 1-based position in that clause's ranking. A document's `_score` is that sum.
+//
+// `fusion` needs at least 2 `score_by` clauses and, unless Pinecone Support has raised the limit for the index, at most 3; other counts are rejected with `400`.
+//
+// Unknown properties are rejected with `400`. For optional properties (`rank_constant`, `window`, and `clauses`), `null` is treated as omission.
+//
+// A valid fused search returns `412` where rank fusion is disabled. Request validation can return `400` before the availability check. When retrying with several `text` or `query_string` clauses, remove `fusion` and all clause aliases.
+type DocumentSearchFusion struct {
+	// Clauses Options for individual clauses, keyed by each clause's `alias` in `score_by`. A key that is not the alias of a clause is rejected with `400`.
+	//
+	// An option set for one clause must be set for every clause: if any entry sets `weight`, every clause needs an entry with a `weight`, and likewise for `window`. Otherwise the search is rejected with `400`.
+	Clauses *map[string]DocumentSearchFusionClause `json:"clauses,omitempty"`
+
+	// IncludeScores Whether each match also returns `_clauses`, its rank and score in every `score_by` clause. Use it to see how each clause contributed to a match's fused `_score`. Defaults to `false`.
+	IncludeScores *bool `json:"include_scores,omitempty"`
+
+	// RankConstant The constant added to each rank before taking its reciprocal. Larger values flatten the difference between high and low ranks. Defaults to 60; `0` is rejected with `400`.
+	RankConstant *int64 `json:"rank_constant,omitempty"`
+
+	// Type The fusion method.
+	//
+	// Possible values: `rrf` (reciprocal rank fusion). An unrecognized value is rejected with `400`.
+	Type string `json:"type"`
+
+	// Window How many top-ranked documents each clause contributes to fusion. It must be at least `top_k` and at most 10,000; otherwise the search is rejected with `400`. When neither `window` nor a per-clause `window` is set, Pinecone clamps the default window to the range 100–1,000, then raises it to `top_k` if needed. For example, with `top_k: 1500`, the default window is 1,500 for every clause.
+	//
+	// Setting `window` together with a `window` in `fusion.clauses` is rejected with `400`.
+	Window *int32 `json:"window,omitempty"`
+}
+
+// DocumentSearchFusionClause Fusion options for one `score_by` clause, named by its `alias`. Unknown properties are rejected with `400`. For `weight` and `window`, `null` is treated as omission.
+type DocumentSearchFusionClause struct {
+	// Weight The multiplier on this clause's contribution to each document's fused score. Must be a finite number greater than 0; other values are rejected with `400`. When no clause sets `weight`, every clause weighs 1.
+	Weight *float32 `json:"weight,omitempty"`
+
+	// Window How many top-ranked documents this clause contributes to fusion. It must be at least `top_k` and at most 10,000; otherwise the search is rejected with `400`. Can't be combined with `fusion.window`.
+	Window *int32 `json:"window,omitempty"`
+}
+
+// DocumentSearchMatch A document match returned from a search operation, including the document ID, similarity score, and selected fields. A `media` field's value is returned as described in `MediaValue`.
 type DocumentSearchMatch struct {
+	// Clauses The match's rank and score in each `score_by` clause, one entry per clause, in `score_by` order. An entry is `null` when that clause did not rank the match within its fusion window.
+	//
+	// Present only in a search with `fusion.include_scores` set to `true`.
+	Clauses *[]DocumentSearchClauseScore `json:"_clauses,omitempty"`
+
 	// Id The unique identifier of the matched document.
 	Id string `json:"_id"`
 
-	// Score The similarity score of the matched document. `null` when the score is not a finite number, which can happen for dense vectors of very large magnitude.
+	// Score The similarity score of the matched document. In a search with `fusion`, the fused score described in `fusion`. `null` when the score is not a finite number, which can happen for dense vectors of very large magnitude.
 	Score                *float32               `json:"_score"`
 	AdditionalProperties map[string]interface{} `json:"-"`
 }
@@ -206,8 +262,14 @@ type DocumentSearchUsage struct {
 	// EgressBytes The billed egress for this response, in bytes. Measured on the encoded response payload.
 	EgressBytes *int64 `json:"egress_bytes,omitempty"`
 
-	// EmbedTotalTokens The number of tokens Pinecone embedded for the query text of an `embed` or `sparse_embed` scoring method. Present only when the search embedded query text.
+	// EmbedMedia The files the model embedded for the query, as a count per unit, such as `images`. Each model reports its own units, and more may be added: ignore units you don't recognize. Empty when the query held no file. Present only on an index with a `media` field.
+	EmbedMedia *map[string]int64 `json:"embed_media,omitempty"`
+
+	// EmbedTotalTokens The number of tokens Pinecone embedded for the query text of an `embed` or `sparse_embed` scoring method. Present when the search embedded query text, and on every search of an index with a `media` field, where it is `0` when the search embedded no text.
 	EmbedTotalTokens *int32 `json:"embed_total_tokens,omitempty"`
+
+	// ModelTransferBytes The bytes of the query's files sent to the embedding model, as decoded from base64. `0` when the query held no file. Present only on an index with a `media` field.
+	ModelTransferBytes *int64 `json:"model_transfer_bytes,omitempty"`
 
 	// ReadUnits The number of read units consumed by this operation.
 	ReadUnits int32 `json:"read_units"`
@@ -215,28 +277,47 @@ type DocumentSearchUsage struct {
 
 // DocumentWriteUsage Usage information for the `upsert_documents` and `update_documents` operations.
 //
-// Present only when the request embedded text, that is, when it wrote text to a field whose schema declares `embed` or `sparse_embed`. A request that embedded nothing returns no `usage`.
+// On an index with a `media` field, present on every response. On other indexes, present only when the request embedded text.
 type DocumentWriteUsage struct {
-	// EmbedTotalTokens The total number of tokens Pinecone embedded for the request, summed over every embedding call it made, dense and sparse, across all fields and models. Documents aren't deduplicated by `_id` within an upsert, so every entry's text is embedded and counted, including entries that repeat an `_id`.
+	// EmbedMedia The files the model embedded for the request, as a count per unit, such as `images` and `pdf_pages`. Each model reports its own units, and more may be added: ignore units you don't recognize. Empty when the request embedded no file. Present only on an index with a `media` field.
+	EmbedMedia *map[string]int64 `json:"embed_media,omitempty"`
+
+	// EmbedTotalTokens The total number of tokens Pinecone embedded for the request, summed over every embedding call it made, dense and sparse, across all fields and models. Documents aren't deduplicated by `_id` within an upsert, so every entry's text is embedded and counted, including entries that repeat an `_id`. `0` when the request embedded only files.
 	EmbedTotalTokens int32 `json:"embed_total_tokens"`
+
+	// ModelTransferBytes The bytes of the files the request sent to the embedding model, as decoded from base64. `0` when the request sent no file. Present only on an index with a `media` field.
+	ModelTransferBytes *int64 `json:"model_transfer_bytes,omitempty"`
 }
 
 // EmbedInputs defines model for EmbedInputs.
 type EmbedInputs = map[string]interface{}
 
-// EmbedScoring Score by dense vector similarity to `query`, which Pinecone embeds with the model and read parameters of the named field's `embed` configuration. Set `parameters` to override the field's read parameters for this search. Name exactly one `string` field that declares `embed`, with `fields` or `field`. `values` and `sparse_values` are rejected.
+// EmbedScoring Score by dense vector similarity to `query`, which Pinecone embeds with the model and read parameters of the named field's `embed` configuration. Set `parameters` to override the field's read parameters for this search. Name exactly one `string` field that declares `embed`, or one `media` field, with `fields` or `field`. `values` and `sparse_values` are rejected.
+//
+// For a `string` field, `query` is text. Leading and trailing whitespace is trimmed; a query that is empty after trimming is rejected. At most 10,000 bytes.
+//
+// For a `media` field, `query` is a `MediaValue` with at most 10,000 bytes of text.
 type EmbedScoring struct {
+	// Alias A name for this clause, used as its key in `fusion.clauses`. Set `alias` on every clause in `score_by` or on none, and give each clause a different alias; a partial set, a duplicate, or an alias that is empty or only whitespace is rejected with `400`. Without `fusion`, `alias` is accepted only when `score_by` has one clause.
+	Alias *string `json:"alias,omitempty"`
+
 	// Field The one-field form of `fields`. Provide `field` or `fields` (one is required, not both).
 	Field *string `json:"field,omitempty"`
 
-	// Fields The `string` field that declares `embed`, as a one-element array. Provide `fields` or `field` (one is required, not both).
+	// Fields The `string` field that declares `embed`, or the `media` field, as a one-element array. Provide `fields` or `field` (one is required, not both).
 	Fields *[]string `json:"fields,omitempty"`
 
 	// Parameters Model parameters for embedding the query in this search. They override the field's `read_parameters`. Only `task_type` can be set, and `GET /models` lists the models that accept it.
 	Parameters *map[string]interface{} `json:"parameters,omitempty"`
 
-	// Query The text to embed and score against. Leading and trailing whitespace is trimmed; a query that is empty after trimming is rejected. At most 10,000 bytes.
-	Query string `json:"query"`
+	// Query The value of a `media` field, or the query of an `embed` scoring method on one. One of: **text**, a string; **one part**, an object with `type`; or **a list of parts**, in order (each item an object; no bare strings).
+	//
+	// A part is `{"type": "text", "text": "..."}` or `{"type": "file", "mime_type": "image/jpeg", "data": "..."}`, where `data` is the file's bytes as base64 or a base64 data URL. Pinecone embeds every part, in order, into one vector.
+	//
+	// Each file is at most 10 MB. The model sets the other limits. `gemini-embedding-2` reads JPEG, PNG and PDF; takes up to 6 images or one PDF per value, not both; takes images up to 16 megapixels (4 in a query) and 24 megapixels per value; embeds the first 6 pages of a PDF; and takes 8,192 tokens per value, files included. Text beyond that is cut from the end, or refused when `truncate` is `NONE`.
+	//
+	// Fetch and search return the value as written, with each file as `{"type": "file", "mime_type": "...", "sha256": "..."}`. File bytes aren't stored, so a value read back can't be written back.
+	Query MediaValue `json:"query"`
 
 	// Type The scoring method. Always `embed`.
 	Type EmbedScoringType `json:"type"`
@@ -258,6 +339,11 @@ type ErrorResponse struct {
 		// - `limit_documents`, `actual_documents`: the most documents one request takes, and how many the request sent.
 		// - `field`: the name of the field being embedded.
 		// - `model`: the name of the embedding model.
+		// - `document_id`: the `_id` of the document whose `media` value was refused. Left out when the refused value is a search query.
+		// - `part`: the position, from `0`, of the refused part in a `media` value written as a list of parts. Left out when the value isn't a list, and when the limit is for the whole value.
+		// - `mime_type`: the file type of the refused part, as the request declared it, lowercased.
+		// - `limit_bytes`, `actual_bytes`: the most bytes a file can hold, and the size of the refused file.
+		// - `limit_pixels`, `actual_pixels`: the most pixels (width times height) the model takes, and the pixels of the refused image, or of all the value's images when the limit is for one value.
 		Details *map[string]interface{} `json:"details,omitempty"`
 
 		// Message A human-readable description of the error, including how to correct the request where possible.
@@ -269,6 +355,12 @@ type ErrorResponse struct {
 		// - `TOO_MANY_DOCUMENTS` (`INVALID_ARGUMENT`): the request has more documents than the operation takes. `details`: `limit_documents`, `actual_documents`.
 		// - `RATE_LIMIT_EXCEEDED` (`RESOURCE_EXHAUSTED`): a per-second or per-minute limit was hit. The same request can succeed after backing off. Today embedding limits set it, with `details` keys `field` and `model`.
 		// - `MONTHLY_LIMIT_EXCEEDED` (`RESOURCE_EXHAUSTED`): a limit for the current month was hit. Retrying fails until the limit resets or the plan changes. Today embedding limits set it, with `details` keys `field` and `model`.
+		// - `FILE_TOO_LARGE` (`INVALID_ARGUMENT`): a file in a `media` value is over the size limit. Send a smaller file. `details`: `document_id`, `field`, `part`, `limit_bytes`, `actual_bytes`.
+		// - `IMAGE_TOO_MANY_PIXELS` (`INVALID_ARGUMENT`): an image in a `media` value is over the model's pixel limit, alone or together with the value's other images. Send fewer or smaller images. `details`: `document_id`, `field`, `part`, `limit_pixels`, `actual_pixels`.
+		// - `TOO_MANY_FILES` (`INVALID_ARGUMENT`): a `media` value holds more files, or more kinds of file, than the model takes in one value. Send fewer files in the value or query, or split them across documents. `details`: `document_id`, `field`.
+		// - `MEDIA_TYPE_NOT_SUPPORTED` (`INVALID_ARGUMENT`): a file's type is one the field's model doesn't read. `details`: `document_id`, `field`, `part`, `mime_type`.
+		// - `MEDIA_TYPE_NOT_ALLOWED` (`INVALID_ARGUMENT`): a file's type is not in the field's `mime_types`. `details`: `document_id`, `field`, `part`, `mime_type`.
+		// - `INVALID_MEDIA_DATA` (`INVALID_ARGUMENT`): a file's `data` isn't valid base64, its bytes don't match its `mime_type`, or the file can't be read. `details`: `field`, and when known, `document_id`, `part` and `mime_type`.
 		Reason *string `json:"reason,omitempty"`
 	} `json:"error"`
 
@@ -343,7 +435,7 @@ type FetchResponse struct {
 	Vectors   *map[string]Vector `json:"vectors,omitempty"`
 }
 
-// FetchedDocumentRecord A fetched document containing its ID and field values.
+// FetchedDocumentRecord A fetched document containing its ID and field values. A `media` field's value is returned as described in `MediaValue`.
 type FetchedDocumentRecord struct {
 	// Id The unique identifier of the document.
 	Id                   string                 `json:"_id"`
@@ -513,6 +605,15 @@ type ListedDocumentRecord struct {
 	Id string `json:"_id"`
 }
 
+// MediaValue The value of a `media` field, or the query of an `embed` scoring method on one. One of: **text**, a string; **one part**, an object with `type`; or **a list of parts**, in order (each item an object; no bare strings).
+//
+// A part is `{"type": "text", "text": "..."}` or `{"type": "file", "mime_type": "image/jpeg", "data": "..."}`, where `data` is the file's bytes as base64 or a base64 data URL. Pinecone embeds every part, in order, into one vector.
+//
+// Each file is at most 10 MB. The model sets the other limits. `gemini-embedding-2` reads JPEG, PNG and PDF; takes up to 6 images or one PDF per value, not both; takes images up to 16 megapixels (4 in a query) and 24 megapixels per value; embeds the first 6 pages of a PDF; and takes 8,192 tokens per value, files included. Text beyond that is cut from the end, or refused when `truncate` is `NONE`.
+//
+// Fetch and search return the value as written, with each file as `{"type": "file", "mime_type": "...", "sha256": "..."}`. File bytes aren't stored, so a value read back can't be written back.
+type MediaValue = interface{}
+
 // MetadataSchema Schema for the behavior of Pinecone's internal metadata index. By default, all metadata is indexed; when `schema` is present, only fields which are present in the `fields` object with a `filterable: true` are indexed. Note that `filterable: false` is not currently supported.
 type MetadataSchema struct {
 	// Fields A map of metadata field names to their configuration. The field name must be a valid metadata field name. The field name must be unique. At most 50 fields may be declared.
@@ -647,6 +748,9 @@ type QueryResponse struct {
 
 // QueryStringScoring Score using a Lucene query string. Target a field with a field qualifier in the query (`field:(clause)`), or omit qualifiers to search all full-text-search fields. `field` and `fields` are rejected.
 type QueryStringScoring struct {
+	// Alias A name for this clause, used as its key in `fusion.clauses`. Set `alias` on every clause in `score_by` or on none, and give each clause a different alias; a partial set, a duplicate, or an alias that is empty or only whitespace is rejected with `400`. Without `fusion`, `alias` is accepted only when `score_by` has one clause.
+	Alias *string `json:"alias,omitempty"`
+
 	// Query The Lucene query string. Leading and trailing whitespace is trimmed; a query that is empty after trimming is rejected. At most 10,000 bytes.
 	Query string `json:"query"`
 
@@ -681,10 +785,19 @@ type ScoredVector struct {
 	Values *[]float32 `json:"values,omitempty"`
 }
 
-// SearchDocumentsRequest The request for the `search_documents` operation.
+// SearchDocumentsRequest The request for the `search_documents` operation. A `null` value for `fusion` or a scoring clause's `alias` is treated as omission.
 type SearchDocumentsRequest struct {
 	// Filter A metadata filter expression to restrict the documents searched.
 	Filter *map[string]interface{} `json:"filter,omitempty"`
+
+	// Fusion How a search combines the rankings of several `score_by` clauses. Each clause ranks documents on its own, and the fused ranking orders documents by the sum, over the clauses that returned them, of `weight / (rank_constant + rank)`, where `rank` is the document's 1-based position in that clause's ranking. A document's `_score` is that sum.
+	//
+	// `fusion` needs at least 2 `score_by` clauses and, unless Pinecone Support has raised the limit for the index, at most 3; other counts are rejected with `400`.
+	//
+	// Unknown properties are rejected with `400`. For optional properties (`rank_constant`, `window`, and `clauses`), `null` is treated as omission.
+	//
+	// A valid fused search returns `412` where rank fusion is disabled. Request validation can return `400` before the availability check. When retrying with several `text` or `query_string` clauses, remove `fusion` and all clause aliases.
+	Fusion *DocumentSearchFusion `json:"fusion,omitempty"`
 
 	// IncludeFields The document fields to return on each match alongside `_id` and `_score`. When omitted or empty, no fields are returned. Pass `["*"]` to return every field. A name the schema doesn't declare is read as a metadata key, and returns nothing for documents without that key.
 	//
@@ -693,7 +806,7 @@ type SearchDocumentsRequest struct {
 
 	// ScoreBy The scoring clauses used to rank documents.
 	//
-	// One clause of any type is always valid. Several clauses can be combined only when every clause is `text` or `query_string`, and the server combines them into one ranking. A `dense_vector`, `sparse_vector`, `embed`, or `sparse_embed` clause must be the only clause.
+	// One clause of any type is always valid. Without `fusion`, several clauses can be combined only when every clause is `text` or `query_string`, and their scores are summed into one ranking; a `dense_vector`, `sparse_vector`, `embed`, or `sparse_embed` clause combined with any other clause is rejected with `400`. With `fusion`, clauses of any types are ranked separately and their rankings are fused; `fusion` takes at least 2 clauses and, unless Pinecone Support has raised the limit for the index, at most 3.
 	ScoreBy []DocumentScoringMethod `json:"score_by"`
 
 	// TopK The number of top-ranked documents to return.
@@ -829,6 +942,9 @@ type SingleQueryResults struct {
 
 // SparseEmbedScoring Score by sparse vector similarity to `query`, which Pinecone embeds with the model and read parameters of the named field's `sparse_embed` configuration. Name exactly one `string` field that declares `sparse_embed`, with `fields` or `field`. `values` and `sparse_values` are rejected. Only documents that share a term with the query are returned, so a search can return fewer than `top_k` results.
 type SparseEmbedScoring struct {
+	// Alias A name for this clause, used as its key in `fusion.clauses`. Set `alias` on every clause in `score_by` or on none, and give each clause a different alias; a partial set, a duplicate, or an alias that is empty or only whitespace is rejected with `400`. Without `fusion`, `alias` is accepted only when `score_by` has one clause.
+	Alias *string `json:"alias,omitempty"`
+
 	// Field The one-field form of `fields`. Provide `field` or `fields` (one is required, not both).
 	Field *string `json:"field,omitempty"`
 
@@ -856,6 +972,9 @@ type SparseValues struct {
 
 // SparseVectorScoring Score by sparse vector similarity between `sparse_values` and a `sparse_vector` field. Name the field with `fields` or `field`.
 type SparseVectorScoring struct {
+	// Alias A name for this clause, used as its key in `fusion.clauses`. Set `alias` on every clause in `score_by` or on none, and give each clause a different alias; a partial set, a duplicate, or an alias that is empty or only whitespace is rejected with `400`. Without `fusion`, `alias` is accepted only when `score_by` has one clause.
+	Alias *string `json:"alias,omitempty"`
+
 	// Field The one-field form of `fields`. Provide `field` or `fields` (one is required, not both).
 	Field *string `json:"field,omitempty"`
 
@@ -892,6 +1011,9 @@ type StartImportResponse struct {
 
 // TextScoring Score by BM25 text similarity between `query` and one or more full-text-search fields. Naming several fields scores the query against all of them. Name the fields with `fields` or `field`.
 type TextScoring struct {
+	// Alias A name for this clause, used as its key in `fusion.clauses`. Set `alias` on every clause in `score_by` or on none, and give each clause a different alias; a partial set, a duplicate, or an alias that is empty or only whitespace is rejected with `400`. Without `fusion`, `alias` is accepted only when `score_by` has one clause.
+	Alias *string `json:"alias,omitempty"`
+
 	// Field The one-field form of `fields`. Provide `field` or `fields` (one is required, not both).
 	Field *string `json:"field,omitempty"`
 
@@ -926,9 +1048,9 @@ type UpdateDocumentRecord struct {
 
 // UpdateDocumentsRequest Set either `documents` or `filter`. A `filter` needs a non-empty `set_fields` or `remove_fields`.
 type UpdateDocumentsRequest struct {
-	// Documents The list of partial document updates to apply. At most 1000 updates, or 96 on an index whose schema declares `embed` or `sparse_embed`. Mutually exclusive with `filter`, and with a non-empty `set_fields` or `remove_fields`.
+	// Documents The list of partial document updates to apply. At most 1000 updates, 96 when the request embeds text into a field that declares `embed` or `sparse_embed`, and one when the request sets a `media` field. Mutually exclusive with `filter`, and with a non-empty `set_fields` or `remove_fields`.
 	//
-	// `maxItems` states the general limit. A client that batches updates must size batches at 96 when any field of the index schema declares `embed` or `sparse_embed`.
+	// `maxItems` states the general limit; the server enforces the lower ones.
 	Documents *[]UpdateDocumentRecord `json:"documents,omitempty"`
 
 	// Filter A metadata filter expression selecting the documents to patch with `set_fields` and `remove_fields`. Must not be empty; an empty filter is rejected rather than matching every document. Text-match operators (`$match_phrase`, `$match_all`, `$match_any`) are not supported here, since documents are selected on metadata alone. Mutually exclusive with `documents`.
@@ -955,7 +1077,7 @@ type UpdateDocumentsResult struct {
 
 	// Usage Usage information for the `upsert_documents` and `update_documents` operations.
 	//
-	// Present only when the request embedded text, that is, when it wrote text to a field whose schema declares `embed` or `sparse_embed`. A request that embedded nothing returns no `usage`.
+	// On an index with a `media` field, present on every response. On other indexes, present only when the request embedded text.
 	Usage *DocumentWriteUsage `json:"usage,omitempty"`
 }
 
@@ -991,9 +1113,9 @@ type UpdateResponse struct {
 
 // UpsertDocumentsRequest The request for the `upsert_documents` operation.
 type UpsertDocumentsRequest struct {
-	// Documents The list of documents to upsert into the namespace. At most 1000 documents, or 96 on an index whose schema declares `embed` or `sparse_embed`.
+	// Documents The list of documents to upsert into the namespace. At most 1000 documents, 96 when the request embeds text into a field that declares `embed` or `sparse_embed`, and one when the request sets a `media` field.
 	//
-	// `maxItems` states the general limit. A client that batches documents must size batches at 96 when any field of the index schema declares `embed` or `sparse_embed`.
+	// `maxItems` states the general limit; the server enforces the lower ones.
 	Documents []DocumentRecord `json:"documents"`
 }
 
@@ -1004,7 +1126,7 @@ type UpsertDocumentsResult struct {
 
 	// Usage Usage information for the `upsert_documents` and `update_documents` operations.
 	//
-	// Present only when the request embedded text, that is, when it wrote text to a field whose schema declares `embed` or `sparse_embed`. A request that embedded nothing returns no `usage`.
+	// On an index with a `media` field, present on every response. On other indexes, present only when the request embedded text.
 	Usage *DocumentWriteUsage `json:"usage,omitempty"`
 }
 
@@ -1434,6 +1556,14 @@ func (a *DocumentSearchMatch) UnmarshalJSON(b []byte) error {
 		return err
 	}
 
+	if raw, found := object["_clauses"]; found {
+		err = json.Unmarshal(raw, &a.Clauses)
+		if err != nil {
+			return fmt.Errorf("error reading '_clauses': %w", err)
+		}
+		delete(object, "_clauses")
+	}
+
 	if raw, found := object["_id"]; found {
 		err = json.Unmarshal(raw, &a.Id)
 		if err != nil {
@@ -1468,6 +1598,13 @@ func (a *DocumentSearchMatch) UnmarshalJSON(b []byte) error {
 func (a DocumentSearchMatch) MarshalJSON() ([]byte, error) {
 	var err error
 	object := make(map[string]json.RawMessage)
+
+	if a.Clauses != nil {
+		object["_clauses"], err = json.Marshal(a.Clauses)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling '_clauses': %w", err)
+		}
+	}
 
 	object["_id"], err = json.Marshal(a.Id)
 	if err != nil {
@@ -5237,6 +5374,7 @@ type SearchDocumentsApiResponse struct {
 	HTTPResponse *http.Response
 	JSON200      *SearchDocumentsResult
 	JSON400      *ErrorResponse
+	JSON412      *ErrorResponse
 	JSON429      *ErrorResponse
 	JSON4XX      *ErrorResponse
 	JSON5XX      *ErrorResponse
@@ -6824,6 +6962,13 @@ func ParseSearchDocumentsApiResponse(rsp *http.Response) (*SearchDocumentsApiRes
 			return nil, err
 		}
 		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 412:
+		var dest ErrorResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON412 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
 		var dest ErrorResponse

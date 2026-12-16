@@ -678,6 +678,20 @@ func TestSecretBearingAdminCallsAcceptAnySuccessStatus(t *testing.T) {
 	}
 }
 
+func TestAPIKeyNullNameDecodesToEmpty(t *testing.T) {
+	for body, want := range map[string]string{
+		`{"id":"` + testResourceId + `","name":null,"project_id":"` + testProjectId + `","roles":["ProjectEditor"],"created_at":null}`: "",
+		`{"id":"` + testResourceId + `","name":"k","project_id":"` + testProjectId + `","roles":["ProjectEditor"],"created_at":null}`:  "k",
+	} {
+		client, _ := newAdminStatusTestClient(t, http.StatusOK, body)
+		key, err := client.APIKey.Describe(context.Background(), testResourceId)
+		require.NoError(t, err)
+		assert.Equal(t, testResourceId, key.Id)
+		assert.Equal(t, want, key.Name)
+		assert.Nil(t, key.CreatedAt)
+	}
+}
+
 func TestSecretBearingAdminCallsNeverPutSecretInError(t *testing.T) {
 	malformedKey := `{"key":{"id":"not-a-uuid","name":"k","project_id":"` + testProjectId + `","roles":[]},"value":"` + testAPIKeySecret + `"}`
 	malformedSA := `{"client_secret":"` + testServiceAccountSecret + `","service_account":{"id":"not-a-uuid","created_at":"yesterday"}}`
