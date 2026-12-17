@@ -81,6 +81,39 @@ const (
 	ReasonMonthlyLimitExceeded = "MONTHLY_LIMIT_EXCEEDED"
 )
 
+// Reasons the 2026-10 API documents for control plane requests, such as creating or configuring an
+// index. New reasons may be added: treat a value you don't recognize as if Reason were empty, and
+// act on ErrorCode.
+const (
+	// ReasonFieldRequired is the Reason, with the error code INVALID_ARGUMENT, when a required
+	// request field or block is missing or null. [ErrorDetails].FieldPath names the first one
+	// missing; the message names them all.
+	ReasonFieldRequired = "FIELD_REQUIRED"
+	// ReasonInvalidFieldType is the Reason, with the error code INVALID_ARGUMENT, when a request
+	// field holds the wrong JSON type. [ErrorDetails].FieldPath, ExpectedType, and ActualType
+	// describe it.
+	ReasonInvalidFieldType = "INVALID_FIELD_TYPE"
+	// ReasonFieldValueOutOfRange is the Reason, with the error code INVALID_ARGUMENT, when a request
+	// field holds a value outside its allowed range. [ErrorDetails].FieldPath and ActualValue
+	// describe it, with Minimum, Maximum, or both.
+	ReasonFieldValueOutOfRange = "FIELD_VALUE_OUT_OF_RANGE"
+	// ReasonFieldValuesConflict is the Reason, with the error code INVALID_ARGUMENT, when two request
+	// fields are each valid but not together, such as a MaxReplicas that isn't greater than
+	// MinReplicas. [ErrorDetails].FieldPath, RelatedFieldPath, and Relation describe it, with
+	// ActualValue and RelatedValue where the fields have values.
+	ReasonFieldValuesConflict = "FIELD_VALUES_CONFLICT"
+	// ReasonAllocationQuotaExceeded is the Reason, with the error code RESOURCE_EXHAUSTED and HTTP
+	// status 403, when a request would take a capacity allocation, such as dedicated read nodes,
+	// over its quota. Retrying the same request fails until it asks for less, other usage is
+	// released, or the quota is raised. [ErrorDetails].Quota, Limit, Requested, and Index describe
+	// it.
+	ReasonAllocationQuotaExceeded = "ALLOCATION_QUOTA_EXCEEDED"
+	// ReasonFeatureNotEnabled is the Reason, with the error code FORBIDDEN, when the organization
+	// isn't entitled to a feature the request uses. Retrying the same request fails; send one that
+	// doesn't use the feature, or contact support to enable it. [ErrorDetails].Feature names it.
+	ReasonFeatureNotEnabled = "FEATURE_NOT_ENABLED"
+)
+
 // ErrorDetails is a typed view of the keys the API documents for [PineconeError.Details]. Each
 // field is nil when its key is absent or its value isn't of the documented type. Which keys are set
 // depends on the Reason.
@@ -108,6 +141,52 @@ type ErrorDetails struct {
 	// Model is "model", the name of the embedding model. Set with [ReasonRateLimitExceeded] and
 	// [ReasonMonthlyLimitExceeded] for embedding limits.
 	Model *string
+	// FieldPath is "field_path", the dotted JSON path of the request field the error is about, such
+	// as "read_capacity.dedicated.auto.max_replicas". Set with [ReasonFieldRequired],
+	// [ReasonInvalidFieldType], [ReasonFieldValueOutOfRange], and [ReasonFieldValuesConflict].
+	FieldPath *string
+	// ExpectedType is "expected_type", the JSON type the field takes: "string", "integer",
+	// "number", "boolean", "array", "object", or "null". Set with [ReasonInvalidFieldType].
+	ExpectedType *string
+	// ActualType is "actual_type", the JSON type the request sent, named as in ExpectedType. Set
+	// with [ReasonInvalidFieldType].
+	ActualType *string
+	// ActualValue is "actual_value", the value the request sent in FieldPath, decoded as with
+	// [PineconeError.Details]. Set with [ReasonFieldValueOutOfRange], and with
+	// [ReasonFieldValuesConflict] when the field has a value.
+	ActualValue any
+	// Minimum is "minimum", the smallest value the field takes, inclusive. Set with
+	// [ReasonFieldValueOutOfRange] when the field has a minimum.
+	Minimum *float64
+	// Maximum is "maximum", the largest value the field takes, inclusive. Set with
+	// [ReasonFieldValueOutOfRange] when the field has a maximum.
+	Maximum *float64
+	// RelatedFieldPath is "related_field_path", the dotted JSON path of the field that FieldPath
+	// conflicts with. Set with [ReasonFieldValuesConflict].
+	RelatedFieldPath *string
+	// Relation is "relation", how FieldPath must relate to RelatedFieldPath: "greater_than", or
+	// "excluded_by" when the value of RelatedFieldPath rules FieldPath out. More may be added. Set
+	// with [ReasonFieldValuesConflict].
+	Relation *string
+	// RelatedValue is "related_value", the value of RelatedFieldPath, decoded as with
+	// [PineconeError.Details]. Set with [ReasonFieldValuesConflict] when the field has a value.
+	RelatedValue any
+	// Quota is "quota", the name of the quota, such as "dedicated_read_nodes_per_project". Set with
+	// [ReasonAllocationQuotaExceeded].
+	Quota *string
+	// Limit is "limit", the quota's limit, in the unit Quota counts. Set with
+	// [ReasonAllocationQuotaExceeded].
+	Limit *int
+	// Requested is "requested", the total Quota would count once the request is applied, in the
+	// same unit as Limit. For a per-project quota, it includes the project's other indexes. Set
+	// with [ReasonAllocationQuotaExceeded].
+	Requested *int
+	// Index is "index", the name of the index the request creates or changes. Set with
+	// [ReasonAllocationQuotaExceeded].
+	Index *string
+	// Feature is "feature", the name of the feature the organization isn't entitled to. Set with
+	// [ReasonFeatureNotEnabled].
+	Feature *string
 }
 
 // TypedDetails returns the documented keys of [PineconeError.Details] as an [ErrorDetails], or nil
@@ -134,11 +213,32 @@ func (pe *PineconeError) TypedDetails() *ErrorDetails {
 		ActualDocuments:   detailInt(d, "actual_documents"),
 		Field:             detailString(d, "field"),
 		Model:             detailString(d, "model"),
+		FieldPath:         detailString(d, "field_path"),
+		ExpectedType:      detailString(d, "expected_type"),
+		ActualType:        detailString(d, "actual_type"),
+		ActualValue:       deepCopyJSONValue(d["actual_value"]),
+		Minimum:           detailFloat(d, "minimum"),
+		Maximum:           detailFloat(d, "maximum"),
+		RelatedFieldPath:  detailString(d, "related_field_path"),
+		Relation:          detailString(d, "relation"),
+		RelatedValue:      deepCopyJSONValue(d["related_value"]),
+		Quota:             detailString(d, "quota"),
+		Limit:             detailInt(d, "limit"),
+		Requested:         detailInt(d, "requested"),
+		Index:             detailString(d, "index"),
+		Feature:           detailString(d, "feature"),
 	}
 }
 
 func detailString(d map[string]any, key string) *string {
 	if v, ok := d[key].(string); ok {
+		return &v
+	}
+	return nil
+}
+
+func detailFloat(d map[string]any, key string) *float64 {
+	if v, ok := d[key].(float64); ok {
 		return &v
 	}
 	return nil

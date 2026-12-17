@@ -205,7 +205,7 @@ type DocumentSearchClauseScore struct {
 
 // DocumentSearchFusion How a search combines the rankings of several `score_by` clauses. Each clause ranks documents on its own, and the fused ranking orders documents by the sum, over the clauses that returned them, of `weight / (rank_constant + rank)`, where `rank` is the document's 1-based position in that clause's ranking. A document's `_score` is that sum.
 //
-// `fusion` needs at least 2 `score_by` clauses and, unless Pinecone Support has raised the limit for the index, at most 3; other counts are rejected with `400`.
+// `fusion` needs at least 2 `score_by` clauses and, unless Pinecone Support has raised the limit for the index, at most 5 on an on-demand index or 10 on a dedicated (DRN) index; other counts are rejected with `400`.
 //
 // Unknown properties are rejected with `400`. For optional properties (`rank_constant`, `window`, and `clauses`), `null` is treated as omission.
 //
@@ -792,7 +792,7 @@ type SearchDocumentsRequest struct {
 
 	// Fusion How a search combines the rankings of several `score_by` clauses. Each clause ranks documents on its own, and the fused ranking orders documents by the sum, over the clauses that returned them, of `weight / (rank_constant + rank)`, where `rank` is the document's 1-based position in that clause's ranking. A document's `_score` is that sum.
 	//
-	// `fusion` needs at least 2 `score_by` clauses and, unless Pinecone Support has raised the limit for the index, at most 3; other counts are rejected with `400`.
+	// `fusion` needs at least 2 `score_by` clauses and, unless Pinecone Support has raised the limit for the index, at most 5 on an on-demand index or 10 on a dedicated (DRN) index; other counts are rejected with `400`.
 	//
 	// Unknown properties are rejected with `400`. For optional properties (`rank_constant`, `window`, and `clauses`), `null` is treated as omission.
 	//
@@ -806,7 +806,7 @@ type SearchDocumentsRequest struct {
 
 	// ScoreBy The scoring clauses used to rank documents.
 	//
-	// One clause of any type is always valid. Without `fusion`, several clauses can be combined only when every clause is `text` or `query_string`, and their scores are summed into one ranking; a `dense_vector`, `sparse_vector`, `embed`, or `sparse_embed` clause combined with any other clause is rejected with `400`. With `fusion`, clauses of any types are ranked separately and their rankings are fused; `fusion` takes at least 2 clauses and, unless Pinecone Support has raised the limit for the index, at most 3.
+	// One clause of any type is always valid. Without `fusion`, several clauses can be combined only when every clause is `text` or `query_string`, and their scores are summed into one ranking; a `dense_vector`, `sparse_vector`, `embed`, or `sparse_embed` clause combined with any other clause is rejected with `400`. With `fusion`, clauses of any types are ranked separately and their rankings are fused; `fusion` takes at least 2 clauses and, unless Pinecone Support has raised the limit for the index, at most 5 on an on-demand index or 10 on a dedicated (DRN) index.
 	ScoreBy []DocumentScoringMethod `json:"score_by"`
 
 	// TopK The number of top-ranked documents to return.

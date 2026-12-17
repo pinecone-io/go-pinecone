@@ -2050,7 +2050,8 @@ type CreateIndexFromBackupParams struct {
 	// DeletionProtection (Optional) determines whether deletion protection is "enabled" or
 	// "disabled" for the new index.
 	DeletionProtection *DeletionProtection `json:"deletion_protection,omitempty"`
-	// Tags (Optional) are custom user tags added to the index. See [IndexTags] for the limits.
+	// Tags (Optional) are custom user tags added to the index. When nil, the new index gets the
+	// source index's tags. See [IndexTags] for the limits.
 	Tags *IndexTags `json:"tags,omitempty"`
 	// ReadCapacity (Optional) is the read capacity for the new index. Defaults to OnDemand when nil,
 	// except that a BYOC environment that supports only Dedicated read capacity rejects OnDemand,

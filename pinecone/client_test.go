@@ -2690,8 +2690,54 @@ func TestPineconeErrorTypedDetailsUnit(t *testing.T) {
 			want: &ErrorDetails{Field: ptr("content"), Model: ptr("llama-text-embed-v2")},
 		},
 		{
+			name: "field required",
+			body: `{"status": 400, "error": {"code": "INVALID_ARGUMENT", "reason": "FIELD_REQUIRED", "message": "m", "details": {"field_path": "read_capacity.dedicated.node_type"}}}`,
+			want: &ErrorDetails{FieldPath: ptr("read_capacity.dedicated.node_type")},
+		},
+		{
+			name: "invalid field type",
+			body: `{"status": 400, "error": {"code": "INVALID_ARGUMENT", "reason": "INVALID_FIELD_TYPE", "message": "m", "details": {"field_path": "read_capacity.dedicated.shards", "expected_type": "integer", "actual_type": "string"}}}`,
+			want: &ErrorDetails{FieldPath: ptr("read_capacity.dedicated.shards"), ExpectedType: ptr("integer"), ActualType: ptr("string")},
+		},
+		{
+			name: "field value out of range",
+			body: `{"status": 400, "error": {"code": "INVALID_ARGUMENT", "reason": "FIELD_VALUE_OUT_OF_RANGE", "message": "m", "details": {"field_path": "read_capacity.dedicated.auto.min_replicas", "actual_value": 0, "minimum": 1, "maximum": 20.5}}}`,
+			want: &ErrorDetails{FieldPath: ptr("read_capacity.dedicated.auto.min_replicas"), ActualValue: float64(0), Minimum: ptr(1.0), Maximum: ptr(20.5)},
+		},
+		{
+			name: "field values conflict",
+			body: `{"status": 400, "error": {"code": "INVALID_ARGUMENT", "reason": "FIELD_VALUES_CONFLICT", "message": "m", "details": {"field_path": "read_capacity.dedicated.auto.max_replicas", "related_field_path": "read_capacity.dedicated.auto.min_replicas", "relation": "greater_than", "actual_value": 2, "related_value": 2}}}`,
+			want: &ErrorDetails{
+				FieldPath:        ptr("read_capacity.dedicated.auto.max_replicas"),
+				RelatedFieldPath: ptr("read_capacity.dedicated.auto.min_replicas"),
+				Relation:         ptr("greater_than"),
+				ActualValue:      float64(2),
+				RelatedValue:     float64(2),
+			},
+		},
+		{
+			name: "field values conflict without values",
+			body: `{"status": 400, "error": {"code": "INVALID_ARGUMENT", "reason": "FIELD_VALUES_CONFLICT", "message": "m", "details": {"field_path": "read_capacity.dedicated.manual", "related_field_path": "read_capacity.dedicated.scaling", "relation": "excluded_by", "related_value": "Auto"}}}`,
+			want: &ErrorDetails{
+				FieldPath:        ptr("read_capacity.dedicated.manual"),
+				RelatedFieldPath: ptr("read_capacity.dedicated.scaling"),
+				Relation:         ptr("excluded_by"),
+				RelatedValue:     "Auto",
+			},
+		},
+		{
+			name: "allocation quota exceeded",
+			body: `{"status": 403, "error": {"code": "RESOURCE_EXHAUSTED", "reason": "ALLOCATION_QUOTA_EXCEEDED", "message": "m", "details": {"quota": "dedicated_read_nodes_per_project", "limit": 20, "requested": 24, "index": "articles"}}}`,
+			want: &ErrorDetails{Quota: ptr("dedicated_read_nodes_per_project"), Limit: ptr(20), Requested: ptr(24), Index: ptr("articles")},
+		},
+		{
+			name: "feature not enabled",
+			body: `{"status": 403, "error": {"code": "FORBIDDEN", "reason": "FEATURE_NOT_ENABLED", "message": "m", "details": {"feature": "some_feature"}}}`,
+			want: &ErrorDetails{Feature: ptr("some_feature")},
+		},
+		{
 			name: "values of the wrong type and unknown keys are ignored",
-			body: `{"status": 400, "error": {"code": "INVALID_ARGUMENT", "reason": "TOO_MANY_DOCUMENTS", "message": "m", "details": {"limit_documents": 10.5, "actual_documents": "11", "model": 3, "new_key": "x"}}}`,
+			body: `{"status": 400, "error": {"code": "INVALID_ARGUMENT", "reason": "TOO_MANY_DOCUMENTS", "message": "m", "details": {"limit_documents": 10.5, "actual_documents": "11", "model": 3, "minimum": "1", "limit": 1.5, "new_key": "x"}}}`,
 			want: &ErrorDetails{},
 		},
 		{
@@ -2711,6 +2757,18 @@ func TestPineconeErrorTypedDetailsUnit(t *testing.T) {
 
 	var nilErr *PineconeError
 	assert.Nil(t, nilErr.TypedDetails())
+}
+
+func TestPineconeErrorTypedDetailsValuesAreCopies(t *testing.T) {
+	body := `{"status": 400, "error": {"code": "INVALID_ARGUMENT", "reason": "FIELD_VALUE_OUT_OF_RANGE", "message": "m", "details": {"field_path": "tags", "actual_value": {"a": [1, 2]}}}}`
+	err := handleErrorResponseBody(mockResponse(body, http.StatusBadRequest), "")
+	var pcErr *PineconeError
+	require.ErrorAs(t, err, &pcErr)
+
+	typed := pcErr.TypedDetails()
+	require.NotNil(t, typed)
+	typed.ActualValue.(map[string]any)["a"].([]any)[0] = "changed"
+	assert.Equal(t, map[string]any{"a": []any{float64(1), float64(2)}}, pcErr.TypedDetails().ActualValue)
 }
 
 func TestPineconeErrorDetailsOnNilErrorUnit(t *testing.T) {

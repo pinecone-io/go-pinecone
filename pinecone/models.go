@@ -719,8 +719,9 @@ type ReadCapacityScaling struct {
 	Manual *ReadCapacityManualScaling `json:"manual,omitempty"`
 	// Auto is the replica autoscaling configuration: Pinecone moves the number of replicas per
 	// shard between MinReplicas and MaxReplicas as load changes. A request over a read node limit
-	// fails with a [PineconeError] whose error code is FORBIDDEN. On a plan without dedicated read
-	// capacity, the request fails with INVALID_ARGUMENT instead.
+	// fails with a [PineconeError] whose ErrorCode is RESOURCE_EXHAUSTED and whose Reason is
+	// [ReasonAllocationQuotaExceeded]. On a plan without dedicated read capacity, the request fails
+	// with INVALID_ARGUMENT instead.
 	Auto *ReadCapacityAutoScaling `json:"auto,omitempty"`
 }
 
@@ -743,8 +744,9 @@ type ReadCapacityManualScaling struct {
 
 // ReadCapacityAutoScaling represents replica autoscaling configuration. Both bounds are per shard
 // and required: unlike [ReadCapacityManualScaling].Replicas, you can't change one bound alone.
-// MinReplicas must be at least 1, and MaxReplicas at least MinReplicas; the API rejects other values.
-// To pause an autoscaled index, switch it to [ReadCapacityManualScaling] with Replicas set to 0.
+// MinReplicas must be at least 1, and MaxReplicas must be greater than MinReplicas; the API rejects
+// other values. For a fixed replica count, use [ReadCapacityManualScaling]. To pause an autoscaled
+// index, switch it to [ReadCapacityManualScaling] with Replicas set to 0.
 type ReadCapacityAutoScaling struct {
 	// MinReplicas is the lowest number of replicas per shard that Pinecone scales down to.
 	MinReplicas int32 `json:"min_replicas"`
@@ -1486,7 +1488,8 @@ type SupportedParameter struct {
 	// or "integer". For "numeric_range", Min and Max are set and the value must adhere to ValueType
 	// and fall within [Min, Max]. For "any", any value adhering to ValueType is allowed.
 	Type string `json:"type"`
-	// ValueType is the type of value the parameter accepts: "string", "integer", "float", or "boolean".
+	// ValueType is the type of value the parameter accepts: "string", "integer", or "boolean". The
+	// API may add types, so don't assume this list is exhaustive.
 	ValueType string `json:"value_type"`
 }
 

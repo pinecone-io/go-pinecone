@@ -362,7 +362,8 @@ dedicated read capacity, any dedicated request fails with `INVALID_ARGUMENT`.
 
 Against per-index and per-project read node limits, an index counts as `Shards` × `Replicas` read nodes, or as
 `Shards` × `MaxReplicas` when it autoscales, even while it runs fewer. A request that would go over a limit fails
-with a `PineconeError` whose error code is `FORBIDDEN`; its message names the limit.
+with a `PineconeError` whose `ErrorCode` is `RESOURCE_EXHAUSTED` and whose `Reason` is
+`pinecone.ReasonAllocationQuotaExceeded`. `TypedDetails()` gives the quota's `Limit` and the `Requested` total.
 
 ```go
 nodeType := "b1"
@@ -397,7 +398,8 @@ You get the live `Status.CurrentReplicas`, the bounds in `Scaling.Auto`, and `St
 the autoscaler adds or removes replicas. So `"Ready"` means no change you requested is still being applied, not that the
 replica count has stopped changing.
 
-`MinReplicas` must be at least 1. To pause an autoscaled index, switch it to `Scaling.Manual` with `Replicas` set to 0.
+`MinReplicas` must be at least 1, and `MaxReplicas` must be greater than `MinReplicas`. For a fixed replica count, use
+`Scaling.Manual`. To pause an autoscaled index, switch it to `Scaling.Manual` with `Replicas` set to 0.
 
 ### Change read capacity
 

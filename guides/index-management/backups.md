@@ -90,9 +90,9 @@ for _, b := range backups.IncompatibleData {
 ## Restore a backup into a new index
 
 Wait for a backup's `Status` to be `"Ready"` before you restore it. `CreateIndexFromBackup` creates a new index in the
-backup's project and starts a restore job. The new index keeps the source index's configuration, except read capacity:
-it's on-demand unless you set `ReadCapacity`. You can set its `Tags`, `DeletionProtection`, `ReadCapacity`, and
-`Deployment`. Dedicated read capacity needs enough shards to hold the backup's data; if it has too few, the request
+backup's project and starts a restore job. The new index keeps the source index's configuration and tags, except read
+capacity: it's on-demand unless you set `ReadCapacity`. You can set its `Tags`, `DeletionProtection`, `ReadCapacity`,
+and `Deployment`. Dedicated read capacity needs enough shards to hold the backup's data; if it has too few, the request
 usually fails with the error code `INVALID_ARGUMENT` and a message that names the minimum number of shards. Older
 backups without size information aren't checked.
 
