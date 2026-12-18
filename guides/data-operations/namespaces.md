@@ -104,7 +104,6 @@ changing reader code. For details, see
   | `UpdateDocuments`, `DeleteDocuments` | `*pinecone.PineconeError` with `Code` 412, no reason |
 - Namespaces and aliases share one set of names.
 - `ListNamespaces` and `DescribeIndexStats` report namespaces only, never aliases.
-- Aliases must be enabled for the index. Otherwise every alias call fails with `codes.Unimplemented`.
 
 Aliases belong to the index, so `idxConnection.NamespaceAliases` manages them whichever namespace the connection
 targets. The alias methods use gRPC; `pinecone.ErrorInfoFrom(err)` reads the reason from their errors.

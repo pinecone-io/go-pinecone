@@ -17,8 +17,7 @@ import (
 // writes that name an alias are rejected. Many aliases can resolve to the same namespace, and an
 // alias can't resolve to another alias.
 //
-// The methods use gRPC and return gRPC status errors; read their reason with [ErrorInfoFrom]. An
-// index without namespace aliases enabled returns codes.Unimplemented.
+// The methods use gRPC and return gRPC status errors; read their reason with [ErrorInfoFrom].
 //
 // [namespace aliases]: https://docs.pinecone.io/guides/manage-data/namespace-aliases/manage-aliases
 type NamespaceAliasService struct {
