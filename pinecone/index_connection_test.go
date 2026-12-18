@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 
@@ -1241,16 +1242,99 @@ func TestSearchDocumentsScoreByValidationUnit(t *testing.T) {
 		{Type: "text", Fields: []string{"plot"}, Query: &query},
 		{Type: "dense_vector", Fields: []string{"embedding"}, Values: &values},
 	}})
-	require.ErrorContains(t, err, `a "dense_vector" method must appear on its own`)
+	require.ErrorContains(t, err, `ScoreBy[1] is a "dense_vector" method, which can be combined with other methods only by rank fusion`)
+	require.ErrorContains(t, err, "set Fusion to &pinecone.DocumentFusion{Type: pinecone.DocumentFusionTypeRRF}")
 
 	for _, scoringType := range []string{DocumentScoringTypeEmbed, DocumentScoringTypeSparseEmbed} {
 		embed := DocumentScoringMethod{Type: scoringType, Fields: []string{"body"}, Query: &query}
 		text := DocumentScoringMethod{Type: DocumentScoringTypeText, Fields: []string{"plot"}, Query: &query}
-		for _, scoreBy := range [][]DocumentScoringMethod{{embed, text}, {text, embed}} {
+		for i, scoreBy := range [][]DocumentScoringMethod{{embed, text}, {text, embed}} {
 			_, err = idx.SearchDocuments(ctx, &SearchDocumentsRequest{TopK: 10, ScoreBy: scoreBy})
-			require.ErrorContains(t, err, fmt.Sprintf("a %q method must appear on its own", scoringType))
+			require.ErrorContains(t, err, fmt.Sprintf("ScoreBy[%d] is a %q method", i, scoringType))
 		}
 	}
+
+}
+
+func TestValidateDocumentFusionUnit(t *testing.T) {
+	nan := float32(math.NaN())
+	inf := float32(math.Inf(1))
+
+	tests := []struct {
+		name    string
+		fusion  DocumentFusion
+		wantErr string
+	}{
+		{
+			name:   "type only",
+			fusion: DocumentFusion{Type: DocumentFusionTypeRRF},
+		},
+		{
+			name: "smallest accepted values",
+			fusion: DocumentFusion{Type: DocumentFusionTypeRRF, RankConstant: ptr(int64(1)), Clauses: map[string]DocumentFusionClause{
+				"lexical": {Weight: ptr(float32(0.5)), Window: ptr(int32(10))}, "semantic": {Weight: ptr(float32(2)), Window: ptr(int32(10))},
+			}},
+		},
+		{
+			name:   "window equal to TopK",
+			fusion: DocumentFusion{Type: DocumentFusionTypeRRF, Window: ptr(int32(10))},
+		},
+		{
+			name:    "missing type",
+			fusion:  DocumentFusion{},
+			wantErr: "Fusion.Type is required; set it to pinecone.DocumentFusionTypeRRF",
+		},
+		{
+			name:    "zero rank constant",
+			fusion:  DocumentFusion{Type: DocumentFusionTypeRRF, RankConstant: ptr(int64(0))},
+			wantErr: "Fusion.RankConstant must be at least 1, got 0",
+		},
+		{
+			name:    "window below TopK",
+			fusion:  DocumentFusion{Type: DocumentFusionTypeRRF, Window: ptr(int32(9))},
+			wantErr: "Fusion.Window must be at least TopK (10), got 9",
+		},
+		{
+			name: "clause window below TopK",
+			fusion: DocumentFusion{Type: DocumentFusionTypeRRF, Clauses: map[string]DocumentFusionClause{
+				"lexical": {Window: ptr(int32(0))}, "semantic": {Window: ptr(int32(50))},
+			}},
+			wantErr: `Fusion.Clauses["lexical"].Window must be at least TopK (10), got 0`,
+		},
+		{
+			name: "NaN weight",
+			fusion: DocumentFusion{Type: DocumentFusionTypeRRF, Clauses: map[string]DocumentFusionClause{
+				"lexical": {Weight: ptr(float32(1))}, "semantic": {Weight: &nan},
+			}},
+			wantErr: `Fusion.Clauses["semantic"].Weight must be a finite number greater than 0, got NaN`,
+		},
+		{
+			// Every alias is invalid, so the error must name the same one on every run.
+			name: "infinite weights report the first alias in sorted order",
+			fusion: DocumentFusion{Type: DocumentFusionTypeRRF, Clauses: map[string]DocumentFusionClause{
+				"zeta": {Weight: &inf}, "alpha": {Weight: &inf}, "mid": {Weight: &inf},
+			}},
+			wantErr: `Fusion.Clauses["alpha"].Weight must be a finite number greater than 0, got +Inf`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := validateDocumentFusion(&tt.fusion, 10)
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tt.wantErr)
+		})
+	}
+
+	query := "q"
+	_, err := (&IndexConnection{}).SearchDocuments(context.Background(), &SearchDocumentsRequest{
+		TopK:    10,
+		ScoreBy: []DocumentScoringMethod{{Type: DocumentScoringTypeText, Query: &query}, {Type: DocumentScoringTypeEmbed, Query: &query}},
+		Fusion:  &DocumentFusion{},
+	})
+	require.ErrorContains(t, err, "Fusion.Type is required", "SearchDocuments runs the fusion checks before sending")
 }
 
 func TestFetchDocumentsSelectorValidationUnit(t *testing.T) {

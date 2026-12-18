@@ -400,3 +400,92 @@ func ExampleClient_ConfigureIndex_replicaAutoscaling() {
 		fmt.Printf("autoscaling between %d and %d replicas per shard\n", auto.MinReplicas, auto.MaxReplicas)
 	}
 }
+
+// ExampleIndexConnection_SearchDocuments_rankFusion creates a document index whose "body" field
+// supports both full-text search and integrated embedding, then runs one search that fuses
+// the BM25 and dense rankings with reciprocal rank fusion and prints how each method ranked every
+// match.
+func ExampleIndexConnection_SearchDocuments_rankFusion() {
+	ctx := context.Background()
+
+	// Reads the API key from the PINECONE_API_KEY environment variable.
+	pc, err := pinecone.NewClient(pinecone.NewClientParams{})
+	if err != nil {
+		log.Fatalf("Failed to create Client: %v", err)
+	}
+
+	_, err = pc.CreateIndex(ctx, &pinecone.CreateIndexRequest{
+		Name: "hybrid-articles",
+		Schema: pinecone.IndexSchema{
+			Fields: map[string]pinecone.IndexSchemaField{
+				"body": {String: &pinecone.StringField{
+					FullTextSearch: &pinecone.FullTextSearchConfig{},
+					Embed:          &pinecone.EmbedConfig{},
+				}},
+			},
+		},
+	})
+	if err != nil {
+		log.Fatalf("Failed to create index: %v", err)
+	}
+
+	// Index creation returns before the index is ready to serve requests.
+	var idx *pinecone.Index
+	for {
+		idx, err = pc.DescribeIndex(ctx, "hybrid-articles")
+		if err != nil {
+			log.Fatalf("Failed to describe index: %v", err)
+		}
+		if idx.Status != nil && idx.Status.Ready {
+			break
+		}
+		time.Sleep(5 * time.Second)
+	}
+
+	idxConnection, err := pc.Index(pinecone.NewIndexConnParams{Host: idx.Host, Namespace: "example-namespace"})
+	if err != nil {
+		log.Fatalf("Failed to create IndexConnection: %v", err)
+	}
+	defer idxConnection.Close()
+
+	_, err = idxConnection.UpsertDocuments(ctx, &pinecone.UpsertDocumentsRequest{
+		Documents: []pinecone.Document{
+			{"_id": "doc-1", "body": "Error E1042: the refund failed because the card expired."},
+			{"_id": "doc-2", "body": "How to get your money back when a payment doesn't go through."},
+		},
+	})
+	if err != nil {
+		log.Fatalf("Failed to upsert documents: %v", err)
+	}
+
+	// Documents are indexed asynchronously and can take up to a minute to become searchable.
+	time.Sleep(30 * time.Second)
+
+	query := "refund failed E1042"
+	res, err := idxConnection.SearchDocuments(ctx, &pinecone.SearchDocumentsRequest{
+		TopK: 2,
+		ScoreBy: []pinecone.DocumentScoringMethod{
+			{Type: pinecone.DocumentScoringTypeText, Fields: []string{"body"}, Query: &query},
+			{Type: pinecone.DocumentScoringTypeEmbed, Fields: []string{"body"}, Query: &query},
+		},
+		Fusion: &pinecone.DocumentFusion{Type: pinecone.DocumentFusionTypeRRF, IncludeScores: true},
+	})
+	if err != nil {
+		log.Fatalf("Failed to search documents: %v", err)
+	}
+	for _, match := range res.Matches {
+		if match.Score != nil {
+			fmt.Printf("%s: fused score %.4f\n", match.Id, *match.Score)
+		}
+		for i, clause := range match.ClauseScores {
+			if clause.Rank == nil {
+				fmt.Printf("  ScoreBy[%d]: not ranked\n", i)
+				continue
+			}
+			fmt.Printf("  ScoreBy[%d]: rank %d\n", i, *clause.Rank)
+			if clause.Score != nil {
+				fmt.Printf("    score %.3f\n", *clause.Score)
+			}
+		}
+	}
+}

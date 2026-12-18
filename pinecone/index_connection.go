@@ -2701,6 +2701,11 @@ func (idx *IndexConnection) UpsertDocuments(ctx context.Context, in *UpsertDocum
 // model. To search a legacy integrated index, use [IndexConnection.SearchRecords] (legacy Records
 // API).
 //
+// A "dense_vector", "sparse_vector", "embed", or "sparse_embed" method can share ScoreBy with other
+// methods only when Fusion is set, which ranks each method separately and fuses the rankings with
+// reciprocal rank fusion; see [DocumentFusion]. A fused match's Score is an RRF score rather than a
+// BM25 or similarity score.
+//
 // The response's [DocumentUsage] reports the read units consumed, any query tokens embedded, and the
 // billed egress of the response in bytes (EgressBytes).
 //
@@ -2714,6 +2719,18 @@ func (idx *IndexConnection) UpsertDocuments(ctx context.Context, in *UpsertDocum
 //		    },
 //		    IncludeFields: []string{"*"},
 //	    })
+//
+// Example with rank fusion:
+//
+//	    query := "vector database"
+//	    res, err := idxConnection.SearchDocuments(ctx, &pinecone.SearchDocumentsRequest{
+//		    TopK: 10,
+//		    ScoreBy: []pinecone.DocumentScoringMethod{
+//			    {Type: pinecone.DocumentScoringTypeText, Fields: []string{"body"}, Query: &query},
+//			    {Type: pinecone.DocumentScoringTypeEmbed, Fields: []string{"body"}, Query: &query},
+//		    },
+//		    Fusion: &pinecone.DocumentFusion{Type: pinecone.DocumentFusionTypeRRF},
+//	    })
 func (idx *IndexConnection) SearchDocuments(ctx context.Context, in *SearchDocumentsRequest) (*SearchDocumentsResponse, error) {
 	if in == nil {
 		return nil, fmt.Errorf("in (*SearchDocumentsRequest) cannot be nil")
@@ -2724,11 +2741,16 @@ func (idx *IndexConnection) SearchDocuments(ctx context.Context, in *SearchDocum
 	if len(in.ScoreBy) == 0 {
 		return nil, fmt.Errorf("ScoreBy must contain at least one DocumentScoringMethod")
 	}
-	if len(in.ScoreBy) > 1 {
-		for _, method := range in.ScoreBy {
-			if method.Type != "text" && method.Type != "query_string" {
-				return nil, fmt.Errorf("several ScoreBy methods may be combined only when every one is \"text\" or \"query_string\"; a %q method must appear on its own", method.Type)
+	if in.Fusion == nil && len(in.ScoreBy) > 1 {
+		for i, method := range in.ScoreBy {
+			if isVectorScoringType(method.Type) {
+				return nil, fmt.Errorf("ScoreBy[%d] is a %q method, which can be combined with other methods only by rank fusion: set Fusion to &pinecone.DocumentFusion{Type: pinecone.DocumentFusionTypeRRF}, or send the %q method as the only entry in ScoreBy", i, method.Type, method.Type)
 			}
+		}
+	}
+	if in.Fusion != nil {
+		if err := validateDocumentFusion(in.Fusion, in.TopK); err != nil {
+			return nil, err
 		}
 	}
 	if in.Filter != nil && len(in.Filter) == 0 {
@@ -2744,6 +2766,9 @@ func (idx *IndexConnection) SearchDocuments(ctx context.Context, in *SearchDocum
 	}
 	if in.IncludeFields != nil {
 		body["include_fields"] = in.IncludeFields
+	}
+	if in.Fusion != nil {
+		body["fusion"] = in.Fusion
 	}
 
 	var response SearchDocumentsResponse

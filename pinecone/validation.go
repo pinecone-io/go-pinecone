@@ -2,6 +2,8 @@ package pinecone
 
 import (
 	"fmt"
+	"math"
+	"sort"
 	"strings"
 
 	"google.golang.org/protobuf/types/known/structpb"
@@ -81,4 +83,45 @@ func validateMetadataValue(field string, value *structpb.Value) error {
 	default:
 		return fmt.Errorf("metadata value must be a string, number, boolean or list of strings for field %q", field)
 	}
+}
+
+// isVectorScoringType reports whether a [DocumentScoringMethod] type ranks by a vector, which the
+// API combines with other methods only under rank fusion. An unknown type is left for the API to
+// reject by name.
+func isVectorScoringType(scoringType string) bool {
+	switch scoringType {
+	case DocumentScoringTypeDenseVector, DocumentScoringTypeSparseVector, DocumentScoringTypeEmbed, DocumentScoringTypeSparseEmbed:
+		return true
+	}
+	return false
+}
+
+// validateDocumentFusion rejects fusion settings that no index accepts: a missing Type, a window
+// below topK, a rank constant below 1, and a non-finite weight (which isn't valid JSON). The API
+// checks every other fusion rule, including the limits configured per index.
+func validateDocumentFusion(fusion *DocumentFusion, topK int32) error {
+	if fusion.Type == "" {
+		return fmt.Errorf("Fusion.Type is required; set it to pinecone.DocumentFusionTypeRRF")
+	}
+	if fusion.RankConstant != nil && *fusion.RankConstant < 1 {
+		return fmt.Errorf("Fusion.RankConstant must be at least 1, got %d; leave it nil for the default of 60", *fusion.RankConstant)
+	}
+	if fusion.Window != nil && *fusion.Window < topK {
+		return fmt.Errorf("Fusion.Window must be at least TopK (%d), got %d; leave it nil to let Pinecone choose", topK, *fusion.Window)
+	}
+	aliases := make([]string, 0, len(fusion.Clauses))
+	for alias := range fusion.Clauses {
+		aliases = append(aliases, alias)
+	}
+	sort.Strings(aliases)
+	for _, alias := range aliases {
+		clause := fusion.Clauses[alias]
+		if clause.Weight != nil && (math.IsNaN(float64(*clause.Weight)) || math.IsInf(float64(*clause.Weight), 0)) {
+			return fmt.Errorf("Fusion.Clauses[%q].Weight must be a finite number greater than 0, got %v", alias, *clause.Weight)
+		}
+		if clause.Window != nil && *clause.Window < topK {
+			return fmt.Errorf("Fusion.Clauses[%q].Window must be at least TopK (%d), got %d", alias, topK, *clause.Window)
+		}
+	}
+	return nil
 }

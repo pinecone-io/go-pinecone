@@ -8,7 +8,7 @@ its data through the Documents API, using these methods on `IndexConnection`. Do
 | Method | Description |
 |--------|-------------|
 | `UpsertDocuments` | Write documents, replacing any with the same `_id` |
-| `SearchDocuments` | Rank documents with full-text, query-string, dense vector, sparse vector, or integrated embedding scoring |
+| `SearchDocuments` | Rank documents with full-text, query-string, dense vector, sparse vector, or integrated embedding scoring, or a fusion of them |
 | `FetchDocuments` | Retrieve documents by ID or by filter |
 | `UpdateDocuments` | Patch fields on documents by ID, or on every document that matches a filter |
 | `DeleteDocuments` | Delete documents by ID, by filter, or all at once |
@@ -90,8 +90,9 @@ bounded timeout until the expected results appear. To confirm that an index hold
 
 The `DocumentScoringType*` constants, such as `pinecone.DocumentScoringTypeEmbed`, hold these values.
 
-You can combine several methods only when every one is `"text"` or `"query_string"`. A vector or integrated embedding
-method must be the only entry in `ScoreBy`.
+A `"dense_vector"`, `"sparse_vector"`, `"embed"`, or `"sparse_embed"` method can share `ScoreBy` with other methods,
+including another of the same type, only when `Fusion` is set; see [Rank fusion](#rank-fusion). Without `Fusion`,
+several `"text"` and `"query_string"` methods are summed into one BM25 ranking.
 
 By default, a match carries only its `Id` and `Score`. List the fields to return in `IncludeFields`, or pass
 `[]string{"*"}` to return every field.
@@ -262,6 +263,109 @@ fetch the matching IDs first.
 
 For more on filters, see [Filter by metadata](https://docs.pinecone.io/guides/search/filter-by-metadata).
 
+### Rank fusion
+
+To rank by several kinds of scoring in one search, such as full-text search and a dense vector, set `Fusion`. Each
+method in `ScoreBy` ranks documents on its own, and Pinecone fuses the rankings with reciprocal rank fusion (RRF). The
+fused ranking orders documents by the sum, over the methods that returned them, of `weight / (RankConstant + rank)`,
+where `rank` is the document's 1-based position in that method's ranking.
+
+```go
+query := "apple orchards"
+queryVector := []float32{0.1, 0.2, 0.3}
+
+res, err := idxConnection.SearchDocuments(ctx, &pinecone.SearchDocumentsRequest{
+	TopK: 10,
+	ScoreBy: []pinecone.DocumentScoringMethod{
+		{Type: pinecone.DocumentScoringTypeText, Fields: []string{"title", "body"}, Query: &query},
+		{Type: pinecone.DocumentScoringTypeDenseVector, Fields: []string{"your_vector"}, Values: &queryVector},
+	},
+	Fusion: &pinecone.DocumentFusion{Type: pinecone.DocumentFusionTypeRRF},
+})
+if err != nil {
+	log.Fatalf("Failed to search documents: %v", err)
+}
+fmt.Printf("Found %d documents\n", len(res.Matches))
+```
+
+With only `Type` set, every method has a weight of 1 and `RankConstant` is 60. The window, the number of top-ranked
+documents each method contributes to fusion, defaults to a value clamped to the range 100–1,000, then raised to `TopK`
+if needed.
+
+#### Weights and windows
+
+To tune the fusion, give every method an `Alias` and set its options in `Fusion.Clauses`, keyed by alias. This search
+counts the dense ranking twice as much as the full-text one and uses a `RankConstant` of 20:
+
+```go
+res, err := idxConnection.SearchDocuments(ctx, &pinecone.SearchDocumentsRequest{
+	TopK: 10,
+	ScoreBy: []pinecone.DocumentScoringMethod{
+		{Type: pinecone.DocumentScoringTypeText, Fields: []string{"title", "body"}, Query: &query, Alias: "lexical"},
+		{Type: pinecone.DocumentScoringTypeDenseVector, Fields: []string{"your_vector"}, Values: &queryVector, Alias: "semantic"},
+	},
+	Fusion: &pinecone.DocumentFusion{
+		Type:         pinecone.DocumentFusionTypeRRF,
+		RankConstant: new(int64(20)),
+		Clauses: map[string]pinecone.DocumentFusionClause{
+			"lexical":  {Weight: new(float32(1))},
+			"semantic": {Weight: new(float32(2))},
+		},
+	},
+})
+if err != nil {
+	log.Fatalf("Failed to search documents: %v", err)
+}
+```
+
+| Setting | Where | Default | Rule |
+|---------|-------|---------|------|
+| `Alias` | Each `DocumentScoringMethod` | None | Set on every method or on none; unique and non-empty |
+| `Weight` | Each entry in `Fusion.Clauses` | 1 on every method, when no method sets one | Greater than 0 and finite; set for every method or for none |
+| `Window` | `Fusion.Window`, or each entry in `Fusion.Clauses` | Chosen by Pinecone | From `TopK` to 10,000; set it in one place, and per method either for every method or for none |
+| `RankConstant` | `Fusion` | 60 | At least 1 |
+
+A fused search takes at least 2 methods, and at most 5 on an on-demand index or 10 on a dedicated index
+([contact Support](https://app.pinecone.io/organizations/-/settings/support/ticket) if you need more), and every key in
+`Fusion.Clauses` must name an alias.
+
+#### Fused scores
+
+A fused match's `Score` is its RRF score, not a BM25 score or a vector similarity.
+
+Set `IncludeScores` to see how each method ranked a match. `ClauseScores` then holds one `DocumentClauseScore` per
+method: `ClauseScores[i]` belongs to `ScoreBy[i]`, whatever the aliases. `Rank` is nil when that method didn't rank the
+match within its window. `Score` is the method's own score, and is nil when `Rank` is nil or the score isn't finite:
+
+```go
+res, err := idxConnection.SearchDocuments(ctx, &pinecone.SearchDocumentsRequest{
+	TopK: 10,
+	ScoreBy: []pinecone.DocumentScoringMethod{
+		{Type: pinecone.DocumentScoringTypeText, Fields: []string{"title", "body"}, Query: &query},
+		{Type: pinecone.DocumentScoringTypeDenseVector, Fields: []string{"your_vector"}, Values: &queryVector},
+	},
+	Fusion: &pinecone.DocumentFusion{Type: pinecone.DocumentFusionTypeRRF, IncludeScores: true},
+})
+if err != nil {
+	log.Fatalf("Failed to search documents: %v", err)
+}
+for _, match := range res.Matches {
+	for i, clause := range match.ClauseScores {
+		if clause.Rank == nil {
+			fmt.Printf("%s: not ranked by ScoreBy[%d]\n", match.Id, i)
+			continue
+		}
+		fmt.Printf("%s: rank %d in ScoreBy[%d]\n", match.Id, *clause.Rank, i)
+		if clause.Score != nil {
+			fmt.Printf("  score %.3f\n", *clause.Score)
+		}
+	}
+}
+```
+
+For background on how RRF combines rankings, see
+[Reciprocal rank fusion](https://docs.pinecone.io/guides/search/reciprocal-rank-fusion).
+
 ## Integrated embedding
 
 With integrated embedding, Pinecone embeds a field's text for you. Set `Embed` (dense) or `SparseEmbed` (sparse) on a
@@ -338,7 +442,8 @@ if res.Usage.EmbedTotalTokens != nil {
 }
 ```
 
-Like a vector method, an `"embed"` or `"sparse_embed"` method must be the only entry in `ScoreBy`.
+Like a vector method, an `"embed"` or `"sparse_embed"` method can share `ScoreBy` with other methods only through
+[rank fusion](#rank-fusion).
 `Usage.EmbedTotalTokens` counts the query tokens Pinecone embedded, and is nil when the response doesn't report it.
 
 ### Per-search model parameters

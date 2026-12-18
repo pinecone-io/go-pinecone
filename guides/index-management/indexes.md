@@ -69,8 +69,9 @@ if err != nil {
 fmt.Printf("Created index %s\n", idx.Name)
 ```
 
-Each search of a document index ranks by one kind of scoring, so a single search can't combine the dense and sparse
-fields. To combine them, run a search for each and merge the results, for example with
+A single search can rank by the dense field, the sparse field, and full-text search together by fusing their rankings;
+see [Rank fusion](../data-operations/documents.md#rank-fusion). To fuse rankings from different indexes or namespaces,
+merge them in your own code, for example with
 [reciprocal rank fusion](https://docs.pinecone.io/guides/search/reciprocal-rank-fusion).
 
 Document indexes have these limitations:

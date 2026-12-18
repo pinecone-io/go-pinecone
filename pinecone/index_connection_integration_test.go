@@ -752,6 +752,60 @@ func (ts *integrationTests) TestIntegratedEmbeddingDocuments() {
 	require.ErrorAs(ts.T(), err, &pcErr)
 	assert.Equal(ts.T(), http.StatusBadRequest, pcErr.Code)
 
+	fusedScoreBy := []DocumentScoringMethod{
+		{Type: DocumentScoringTypeText, Fields: []string{"body"}, Query: &query, Alias: "lexical"},
+		{Type: DocumentScoringTypeEmbed, Fields: []string{"body"}, Query: &query, Alias: "semantic"},
+		{Type: DocumentScoringTypeSparseEmbed, Fields: []string{"summary"}, Query: &query, Alias: "sparse"},
+	}
+	ts.T().Run("rank fusion", func(t *testing.T) {
+		search := func(fusion *DocumentFusion) (*SearchDocumentsResponse, error) {
+			return idxConn.SearchDocuments(ctx, &SearchDocumentsRequest{TopK: 3, ScoreBy: fusedScoreBy, Fusion: fusion})
+		}
+		res, err := search(&DocumentFusion{Type: DocumentFusionTypeRRF})
+		require.NoError(t, err)
+		require.NotEmpty(t, res.Matches)
+		assert.Equal(t, "shoes", res.Matches[0].Id)
+		require.NotNil(t, res.Matches[0].Score)
+		assert.LessOrEqual(t, *res.Matches[0].Score, float32(3.0/61), "an RRF score is at most the sum of weight / (RankConstant + 1)")
+		assert.Nil(t, res.Matches[0].ClauseScores)
+
+		res, err = search(&DocumentFusion{
+			Type: DocumentFusionTypeRRF,
+			Clauses: map[string]DocumentFusionClause{
+				"lexical":  {Weight: ptr(float32(1))},
+				"semantic": {Weight: ptr(float32(2))},
+				"sparse":   {Weight: ptr(float32(1))},
+			},
+			IncludeScores: true,
+		})
+		require.NoError(t, err)
+		require.NotEmpty(t, res.Matches)
+		for _, match := range res.Matches {
+			require.Len(t, match.ClauseScores, len(fusedScoreBy), "one clause score per ScoreBy method, for %q", match.Id)
+			assert.NotContains(t, match.Fields, "_clauses")
+		}
+		// Only "shoes" contains "running" or "shoes", so the full-text method (ScoreBy[0]) ranks it
+		// first and doesn't rank the other documents at all. This pins ClauseScores to ScoreBy order.
+		for _, match := range res.Matches {
+			lexical := match.ClauseScores[0]
+			if match.Id == "shoes" {
+				require.NotNil(t, lexical.Rank, "the full-text method ranks %q", match.Id)
+				assert.Equal(t, int32(1), *lexical.Rank)
+				assert.NotNil(t, lexical.Score)
+			} else {
+				assert.Nil(t, lexical.Rank, "the full-text method doesn't match %q", match.Id)
+			}
+		}
+
+		_, err = search(&DocumentFusion{
+			Type:    DocumentFusionTypeRRF,
+			Clauses: map[string]DocumentFusionClause{"keywords": {Weight: ptr(float32(2))}},
+		})
+		require.ErrorAs(t, err, &pcErr)
+		assert.Equal(t, http.StatusBadRequest, pcErr.Code)
+		assert.Contains(t, pcErr.Message, "'fusion.clauses' names 'keywords'")
+	})
+
 	ts.T().Run("too many documents reason", func(t *testing.T) {
 		tooMany := make([]Document, 97)
 		for i := range tooMany {

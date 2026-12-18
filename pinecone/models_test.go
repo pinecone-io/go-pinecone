@@ -728,3 +728,68 @@ func TestModelInfoToleratesAnyParameterValueAndRoundTrips(t *testing.T) {
 	assert.Equal(t, allowed[7], againAllowed[7])
 	assert.JSONEq(t, `{"k": 1}`, string(againAllowed[4].RawValue))
 }
+
+func TestDocumentMatchUnmarshalClauses(t *testing.T) {
+	tests := []struct {
+		name        string
+		input       string
+		wantClauses []DocumentClauseScore
+		wantFields  map[string]interface{}
+		wantErr     bool
+	}{
+		{
+			name:  "absent without include_scores",
+			input: `{"_id": "doc-1", "_score": 0.5, "genre": "drama"}`,
+			wantFields: map[string]interface{}{
+				"genre": "drama",
+			},
+		},
+		{
+			name:        "null",
+			input:       `{"_id": "doc-1", "_score": 0.5, "_clauses": null}`,
+			wantClauses: nil,
+		},
+		{
+			name:        "unranked clause and non-finite clause score",
+			input:       `{"_id": "doc-1", "_score": 0.5, "_clauses": [{}, {"rank": 4, "score": null}]}`,
+			wantClauses: []DocumentClauseScore{{}, {Rank: ptr(int32(4))}},
+		},
+		{
+			name:    "object instead of a list",
+			input:   `{"_id": "doc-1", "_clauses": {"rank": 1}}`,
+			wantErr: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var match DocumentMatch
+			err := json.Unmarshal([]byte(tt.input), &match)
+			if tt.wantErr {
+				assert.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, "doc-1", match.Id)
+			assert.Equal(t, tt.wantClauses, match.ClauseScores)
+			assert.Equal(t, tt.wantFields, match.Fields)
+		})
+	}
+}
+
+func TestDocumentMatchUnmarshalIntoReusedResponse(t *testing.T) {
+	var res SearchDocumentsResponse
+	require.NoError(t, json.Unmarshal([]byte(`{"matches": [{"_id": "a", "_score": 0.1, "_clauses": [{"rank": 1, "score": 2}], "genre": "drama"}]}`), &res))
+	require.NoError(t, json.Unmarshal([]byte(`{"matches": [{"_id": "b", "_score": 0.2}]}`), &res))
+
+	require.Len(t, res.Matches, 1)
+	assert.Equal(t, "b", res.Matches[0].Id)
+	assert.Nil(t, res.Matches[0].ClauseScores, "clause scores of an earlier match must not carry over")
+	assert.Nil(t, res.Matches[0].Fields, "fields of an earlier match must not carry over")
+}
+
+func TestDocumentMatchUnmarshalNullKeepsMatch(t *testing.T) {
+	match := DocumentMatch{Id: "a", ClauseScores: []DocumentClauseScore{{Rank: ptr(int32(1))}}}
+	require.NoError(t, json.Unmarshal([]byte(`null`), &match))
+	assert.Equal(t, "a", match.Id, "JSON null leaves a value unchanged, as encoding/json does for structs")
+	assert.Len(t, match.ClauseScores, 1)
+}

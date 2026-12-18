@@ -1131,6 +1131,57 @@ type DocumentScoringMethod struct {
 	// only "classification". The map is sent as given and the server checks it; leave it nil to embed
 	// with the field's ReadParameters.
 	Parameters map[string]interface{} `json:"parameters,omitempty"`
+	// Alias (Optional) names this method so that [DocumentFusion].Clauses can set its weight or
+	// window. Set an alias on every method in ScoreBy or on none, and make each one unique. Aliases
+	// on more than one method require [SearchDocumentsRequest].Fusion.
+	Alias string `json:"alias,omitempty"`
+}
+
+// Fusion types for [DocumentFusion].Type.
+const (
+	// DocumentFusionTypeRRF fuses rankings with reciprocal rank fusion (RRF).
+	DocumentFusionTypeRRF = "rrf"
+)
+
+// DocumentFusion combines the rankings of several [DocumentScoringMethod] values in
+// [SearchDocumentsRequest].ScoreBy into one ranking with reciprocal rank fusion (RRF). Each method
+// ranks documents on its own, and the fused ranking orders documents by the sum, over the methods
+// that returned them, of weight / (RankConstant + rank), where rank is the document's 1-based
+// position in that method's ranking.
+//
+// Only Type is required: Pinecone then weighs every method equally, uses a RankConstant of 60, and
+// clamps the default Window to the range 100–1,000, then raises it to TopK if needed. A fused
+// search takes at least 2 methods, and at most 5 on an on-demand index or 10 on a dedicated index
+// (a limit Support can raise for an index).
+type DocumentFusion struct {
+	// Type (Required) is the fusion method. Possible values: [DocumentFusionTypeRRF].
+	Type string `json:"type"`
+	// Window (Optional) is the number of top-ranked documents taken from each method's ranking,
+	// from TopK to 10,000. When nil, Pinecone chooses it. Mutually exclusive with a Window in
+	// Clauses.
+	Window *int32 `json:"window,omitempty"`
+	// RankConstant (Optional) is the constant added to each rank before taking its reciprocal.
+	// Larger values flatten the difference between high and low ranks. Must be at least 1;
+	// defaults to 60.
+	RankConstant *int64 `json:"rank_constant,omitempty"`
+	// Clauses (Optional) set the weight and window of each method, keyed by the method's
+	// [DocumentScoringMethod].Alias. Every key must name an alias. A setting given for one method
+	// must be given for every method.
+	Clauses map[string]DocumentFusionClause `json:"clauses,omitempty"`
+	// IncludeScores (Optional) returns each match's rank and score in every method, in
+	// [DocumentMatch].ClauseScores.
+	IncludeScores bool `json:"include_scores,omitempty"`
+}
+
+// DocumentFusionClause holds the fusion settings for one clause, in [DocumentFusion].Clauses. A
+// clause is a [DocumentScoringMethod] in [SearchDocumentsRequest].ScoreBy.
+type DocumentFusionClause struct {
+	// Weight (Optional) scales this method's contribution to the fused score. Must be greater than
+	// 0 and finite. Defaults to 1 when no method sets a weight.
+	Weight *float32 `json:"weight,omitempty"`
+	// Window (Optional) is the number of top-ranked documents taken from this method's ranking,
+	// from TopK to 10,000. Mutually exclusive with [DocumentFusion].Window.
+	Window *int32 `json:"window,omitempty"`
 }
 
 // SearchDocumentsRequest holds the parameters for [IndexConnection.SearchDocuments].
@@ -1138,7 +1189,9 @@ type SearchDocumentsRequest struct {
 	// TopK (Required) is the number of top-ranked documents to return.
 	TopK int32 `json:"top_k"`
 	// ScoreBy (Required) are the scoring methods to rank documents by. A single method of any type
-	// is valid; several methods may be combined only when every one is "text" or "query_string".
+	// is valid. Without Fusion, several methods may be combined only when every one is "text" or
+	// "query_string", and their BM25 scores are summed into one ranking. With Fusion, methods of
+	// any type are ranked separately and their rankings fused.
 	ScoreBy []DocumentScoringMethod `json:"score_by"`
 	// Filter (Optional) is a metadata filter expression restricting the documents searched.
 	Filter map[string]interface{} `json:"filter,omitempty"`
@@ -1146,6 +1199,8 @@ type SearchDocumentsRequest struct {
 	// "_score". When empty, no fields are returned; pass []string{"*"} to return every field. Naming
 	// a [StringField] whose StoreText is false is rejected.
 	IncludeFields []string `json:"include_fields,omitempty"`
+	// Fusion (Optional) fuses the rankings of the methods in ScoreBy into one.
+	Fusion *DocumentFusion `json:"fusion,omitempty"`
 }
 
 // DocumentMatch is a document returned from [IndexConnection.SearchDocuments], including the
@@ -1155,18 +1210,41 @@ type DocumentMatch struct {
 	// Id is the ID of the matched document.
 	Id string `json:"_id"`
 	// Score is the similarity score of the matched document, or nil when it is not a finite number.
+	// In a search with [SearchDocumentsRequest].Fusion, it is the fused RRF score instead, not a
+	// BM25 or similarity score.
 	Score *float32 `json:"_score"`
+	// ClauseScores holds the match's rank and score in each method of
+	// [SearchDocumentsRequest].ScoreBy: ClauseScores[i] belongs to ScoreBy[i], whatever the aliases.
+	// Nil unless [DocumentFusion].IncludeScores is true.
+	ClauseScores []DocumentClauseScore `json:"_clauses,omitempty"`
 	// Fields are the requested document fields, keyed by field name.
 	Fields map[string]interface{} `json:"fields,omitempty"`
 }
 
+// DocumentClauseScore is a [DocumentMatch]'s rank and score in one clause of a fused search,
+// returned in [DocumentMatch].ClauseScores. A clause is a [DocumentScoringMethod] in
+// [SearchDocumentsRequest].ScoreBy.
+type DocumentClauseScore struct {
+	// Rank is the 1-based position of the document in the method's ranking, or nil when the method
+	// didn't rank the document within its fusion window, so it added nothing to the fused score.
+	Rank *int32 `json:"rank,omitempty"`
+	// Score is the document's score from the method alone, such as a BM25 score or a vector
+	// similarity. It is not the method's share of the fused score. Nil when Rank is nil or the score
+	// is not a finite number.
+	Score *float32 `json:"score,omitempty"`
+}
+
 // UnmarshalJSON implements json.Unmarshaler. The wire format carries the requested fields flattened
-// alongside "_id" and "_score"; they are collected into Fields.
+// alongside "_id", "_score", and "_clauses"; they are collected into Fields.
 func (m *DocumentMatch) UnmarshalJSON(data []byte) error {
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
 	}
+	if raw == nil {
+		return nil
+	}
+	*m = DocumentMatch{}
 	if id, ok := raw["_id"]; ok {
 		if err := json.Unmarshal(id, &m.Id); err != nil {
 			return err
@@ -1178,6 +1256,12 @@ func (m *DocumentMatch) UnmarshalJSON(data []byte) error {
 			return err
 		}
 		delete(raw, "_score")
+	}
+	if clauses, ok := raw["_clauses"]; ok {
+		if err := json.Unmarshal(clauses, &m.ClauseScores); err != nil {
+			return err
+		}
+		delete(raw, "_clauses")
 	}
 	if len(raw) > 0 {
 		m.Fields = make(map[string]interface{}, len(raw))

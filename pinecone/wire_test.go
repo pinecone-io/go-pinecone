@@ -2007,6 +2007,199 @@ func TestDataPlaneWireUnit(t *testing.T) {
 			}},
 		},
 		{
+			name:      "SearchDocuments with default fusion",
+			namespace: "articles",
+			status:    http.StatusOK,
+			response:  `{"matches": [{"_id": "doc-1", "_score": 0.032786883}], "namespace": "articles", "usage": {"read_units": 6, "embed_total_tokens": 4}}`,
+			call: func(t *testing.T, idx *IndexConnection) {
+				res, err := idx.SearchDocuments(context.Background(), &SearchDocumentsRequest{
+					TopK: 5,
+					ScoreBy: []DocumentScoringMethod{
+						{Type: DocumentScoringTypeText, Fields: []string{"body"}, Query: ptr("trail shoes")},
+						{Type: DocumentScoringTypeEmbed, Fields: []string{"body"}, Query: ptr("trail shoes")},
+					},
+					Fusion: &DocumentFusion{Type: DocumentFusionTypeRRF},
+				})
+				require.NoError(t, err)
+				require.Len(t, res.Matches, 1)
+				assert.Nil(t, res.Matches[0].ClauseScores)
+				assert.Nil(t, res.Matches[0].Fields)
+			},
+			want: []wantRequest{{
+				method: http.MethodPost,
+				path:   "/namespaces/articles/documents/search",
+				body: `{
+					"top_k": 5,
+					"score_by": [
+						{"type": "text", "fields": ["body"], "query": "trail shoes"},
+						{"type": "embed", "fields": ["body"], "query": "trail shoes"}
+					],
+					"fusion": {"type": "rrf"}
+				}`,
+			}},
+		},
+		{
+			// "_clauses" lists one entry per ScoreBy method, with {} for a method that didn't rank
+			// the match; it must not leak into Fields.
+			name:      "SearchDocuments with weighted fusion and clause scores",
+			namespace: "articles",
+			status:    http.StatusOK,
+			response: `{"matches": [
+				{"_id": "doc-1", "_score": 0.0317, "_clauses": [{"rank": 1, "score": 8.42}, {"rank": 3, "score": 0.81}], "title": "Trail shoes"},
+				{"_id": "doc-2", "_score": 0.0164, "_clauses": [{"rank": 2, "score": 7.61}, {}], "title": "Road shoes"}
+			], "namespace": "articles", "usage": {"read_units": 6}}`,
+			call: func(t *testing.T, idx *IndexConnection) {
+				res, err := idx.SearchDocuments(context.Background(), &SearchDocumentsRequest{
+					TopK: 2,
+					ScoreBy: []DocumentScoringMethod{
+						{Type: DocumentScoringTypeText, Fields: []string{"title", "body"}, Query: ptr("trail shoes"), Alias: "lexical"},
+						{Type: DocumentScoringTypeDenseVector, Fields: []string{"your_vector"}, Values: &[]float32{0.1, 0.2}, Alias: "semantic"},
+					},
+					IncludeFields: []string{"title"},
+					Fusion: &DocumentFusion{
+						Type:         DocumentFusionTypeRRF,
+						RankConstant: ptr(int64(20)),
+						Clauses: map[string]DocumentFusionClause{
+							"lexical":  {Weight: ptr(float32(1)), Window: ptr(int32(50))},
+							"semantic": {Weight: ptr(float32(3)), Window: ptr(int32(300))},
+						},
+						IncludeScores: true,
+					},
+				})
+				require.NoError(t, err)
+				require.Len(t, res.Matches, 2)
+				assert.Equal(t, []DocumentClauseScore{
+					{Rank: ptr(int32(1)), Score: ptr(float32(8.42))},
+					{Rank: ptr(int32(3)), Score: ptr(float32(0.81))},
+				}, res.Matches[0].ClauseScores)
+				assert.Equal(t, map[string]interface{}{"title": "Trail shoes"}, res.Matches[0].Fields)
+				assert.Equal(t, []DocumentClauseScore{{Rank: ptr(int32(2)), Score: ptr(float32(7.61))}, {}}, res.Matches[1].ClauseScores)
+				assert.Equal(t, map[string]interface{}{"title": "Road shoes"}, res.Matches[1].Fields)
+			},
+			want: []wantRequest{{
+				method: http.MethodPost,
+				path:   "/namespaces/articles/documents/search",
+				body: `{
+					"top_k": 2,
+					"score_by": [
+						{"type": "text", "fields": ["title", "body"], "query": "trail shoes", "alias": "lexical"},
+						{"type": "dense_vector", "fields": ["your_vector"], "values": [0.1, 0.2], "alias": "semantic"}
+					],
+					"include_fields": ["title"],
+					"fusion": {
+						"type": "rrf",
+						"rank_constant": 20,
+						"clauses": {
+							"lexical": {"weight": 1, "window": 50},
+							"semantic": {"weight": 3, "window": 300}
+						},
+						"include_scores": true
+					}
+				}`,
+			}},
+		},
+		{
+			// The API owns the alias, clause-count, weight, and per-index window rules, and its
+			// messages name the fix. The SDK must send these requests as written, not reject them.
+			name:      "SearchDocuments leaves alias matching to the API",
+			namespace: "articles",
+			status:    http.StatusOK,
+			response:  `{"matches": [], "namespace": "articles", "usage": {"read_units": 1}}`,
+			call: func(t *testing.T, idx *IndexConnection) {
+				_, err := idx.SearchDocuments(context.Background(), &SearchDocumentsRequest{
+					TopK: 5,
+					ScoreBy: []DocumentScoringMethod{
+						{Type: DocumentScoringTypeText, Fields: []string{"body"}, Query: ptr("shoes")},
+						{Type: DocumentScoringTypeEmbed, Fields: []string{"body"}, Query: ptr("shoes")},
+					},
+					Fusion: &DocumentFusion{
+						Type:    DocumentFusionTypeRRF,
+						Clauses: map[string]DocumentFusionClause{"lexical": {Weight: ptr(float32(2))}},
+					},
+				})
+				require.NoError(t, err)
+			},
+			want: []wantRequest{{
+				method: http.MethodPost,
+				path:   "/namespaces/articles/documents/search",
+				body: `{
+					"top_k": 5,
+					"score_by": [
+						{"type": "text", "fields": ["body"], "query": "shoes"},
+						{"type": "embed", "fields": ["body"], "query": "shoes"}
+					],
+					"fusion": {"type": "rrf", "clauses": {"lexical": {"weight": 2}}}
+				}`,
+			}},
+		},
+		{
+			// A zero weight must reach the API, which rejects it by name, rather than being dropped
+			// by omitempty and silently becoming the default weight of 1.
+			name:      "SearchDocuments fusion sends a zero weight instead of the default",
+			namespace: "articles",
+			status:    http.StatusOK,
+			response:  `{"matches": [], "namespace": "articles", "usage": {"read_units": 1}}`,
+			call: func(t *testing.T, idx *IndexConnection) {
+				_, err := idx.SearchDocuments(context.Background(), &SearchDocumentsRequest{
+					TopK: 5,
+					ScoreBy: []DocumentScoringMethod{
+						{Type: DocumentScoringTypeText, Fields: []string{"title"}, Query: ptr("shoes"), Alias: "title"},
+						{Type: DocumentScoringTypeText, Fields: []string{"body"}, Query: ptr("shoes"), Alias: "body"},
+					},
+					Fusion: &DocumentFusion{
+						Type:   DocumentFusionTypeRRF,
+						Window: ptr(int32(100)),
+						Clauses: map[string]DocumentFusionClause{
+							"title": {Weight: ptr(float32(0))},
+							"body":  {Weight: ptr(float32(1))},
+						},
+					},
+				})
+				require.NoError(t, err)
+			},
+			want: []wantRequest{{
+				method: http.MethodPost,
+				path:   "/namespaces/articles/documents/search",
+				body: `{
+					"top_k": 5,
+					"score_by": [
+						{"type": "text", "fields": ["title"], "query": "shoes", "alias": "title"},
+						{"type": "text", "fields": ["body"], "query": "shoes", "alias": "body"}
+					],
+					"fusion": {"type": "rrf", "window": 100, "clauses": {"title": {"weight": 0}, "body": {"weight": 1}}}
+				}`,
+			}},
+		},
+		{
+			// Without Fusion, the SDK rejects only a known vector type next to other methods. Aliases
+			// and an unrecognized Type go to the API, which names the problem.
+			name:      "SearchDocuments sends aliased and unrecognized methods without fusion to the API",
+			namespace: "articles",
+			status:    http.StatusOK,
+			response:  `{"matches": [], "namespace": "articles", "usage": {"read_units": 1}}`,
+			call: func(t *testing.T, idx *IndexConnection) {
+				_, err := idx.SearchDocuments(context.Background(), &SearchDocumentsRequest{
+					TopK: 5,
+					ScoreBy: []DocumentScoringMethod{
+						{Type: DocumentScoringTypeText, Fields: []string{"title"}, Query: ptr("shoes"), Alias: "title"},
+						{Type: "TEXT", Fields: []string{"body"}, Query: ptr("shoes"), Alias: "body"},
+					},
+				})
+				require.NoError(t, err)
+			},
+			want: []wantRequest{{
+				method: http.MethodPost,
+				path:   "/namespaces/articles/documents/search",
+				body: `{
+					"top_k": 5,
+					"score_by": [
+						{"type": "text", "fields": ["title"], "query": "shoes", "alias": "title"},
+						{"type": "TEXT", "fields": ["body"], "query": "shoes", "alias": "body"}
+					]
+				}`,
+			}},
+		},
+		{
 			name:      "SearchDocuments API error",
 			namespace: "articles",
 			status:    http.StatusBadRequest,
