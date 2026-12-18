@@ -10,6 +10,8 @@ import (
 
 	"github.com/pinecone-io/go-pinecone/v8/internal/utils"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/structpb"
 
 	"github.com/stretchr/testify/assert"
@@ -641,6 +643,21 @@ func (ts *integrationTests) TestIntegratedInference() {
 		}
 		return checkEgressBytes(res.Usage.EgressBytes)
 	})
+
+	ts.T().Run("namespace alias", func(t *testing.T) {
+		target := ts.namespaces[0]
+		viaAlias := createTestNamespaceAlias(t, idxConn, target)
+
+		res, err := viaAlias.SearchRecords(ctx, &SearchRecordsRequest{
+			Query: SearchRecordsQuery{TopK: 5, Inputs: &map[string]interface{}{"text": "Disease prevention"}},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, target, res.Namespace, "a read through the alias reports the target namespace")
+		assert.NotEmpty(t, res.Result.Hits)
+
+		err = viaAlias.UpsertRecords(ctx, []*IntegratedRecord{{"_id": "via-alias", "chunk_text": "x"}})
+		assertPineconeErrorCode(t, err, http.StatusConflict)
+	})
 }
 
 func (ts *integrationTests) TestIntegratedEmbeddingDocuments() {
@@ -824,6 +841,51 @@ func (ts *integrationTests) TestIntegratedEmbeddingDocuments() {
 			assert.Equal(t, ptr(97), details.ActualDocuments)
 		}
 	})
+
+	ts.T().Run("namespace alias", func(t *testing.T) {
+		target := ts.namespaces[0]
+		viaAlias := createTestNamespaceAlias(t, idxConn, target)
+
+		retryAssertionsWithDefaults(t, func() error {
+			res, err := viaAlias.FetchDocuments(ctx, &FetchDocumentsRequest{Ids: []string{"shoes"}})
+			if err != nil {
+				return err
+			}
+			if _, ok := res.Documents["shoes"]; !ok {
+				return fmt.Errorf("document not yet readable through the alias")
+			}
+			assert.Equal(t, target, res.Namespace, "a read through the alias reports the target namespace")
+			return nil
+		})
+
+		_, err := viaAlias.UpsertDocuments(ctx, &UpsertDocumentsRequest{Documents: []Document{{"_id": "via-alias", "body": "x", "summary": "x"}}})
+		assertPineconeErrorCode(t, err, http.StatusConflict)
+		_, err = viaAlias.UpdateDocuments(ctx, &UpdateDocumentsRequest{Documents: []Document{{"_id": "shoes", "category": "x"}}})
+		assertPineconeErrorCode(t, err, http.StatusPreconditionFailed)
+		_, err = viaAlias.DeleteDocuments(ctx, &DeleteDocumentsRequest{Ids: []string{"shoes"}})
+		assertPineconeErrorCode(t, err, http.StatusPreconditionFailed)
+	})
+}
+
+func createTestNamespaceAlias(t *testing.T, idxConn *IndexConnection, target string) *IndexConnection {
+	t.Helper()
+	ctx := context.Background()
+	name := "alias-" + generateTestIndexName()
+	_, err := idxConn.NamespaceAliases.Create(ctx, &CreateNamespaceAliasParams{Name: name, TargetNamespace: target})
+	if status.Code(err) == codes.Unimplemented {
+		t.Skip("namespace aliases are not enabled for the test index")
+	}
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = idxConn.NamespaceAliases.Delete(ctx, name) })
+	return idxConn.WithNamespace(name)
+}
+
+func assertPineconeErrorCode(t *testing.T, err error, code int) {
+	t.Helper()
+	var pcErr *PineconeError
+	if assert.ErrorAs(t, err, &pcErr, "a write through an alias is rejected") {
+		assert.Equal(t, code, pcErr.Code, "%v", pcErr.Msg)
+	}
 }
 
 func (ts *integrationTests) TestDescribeNamespace() {

@@ -25,13 +25,19 @@ import (
 // with [Client.Index]; use [IndexConnection.WithNamespace] to target another namespace over the
 // same gRPC connection.
 //
-// Vector, namespace, and stats methods use gRPC. On failure they return the gRPC status error
-// unchanged (inspect it with status.FromError), not a [PineconeError]. Records, import, and
-// document methods use REST and return a [PineconeError] for non-success responses.
+// Vector, namespace, namespace alias, and stats methods use gRPC. On failure they return the gRPC
+// status error unchanged (inspect it with status.FromError), not a [PineconeError]. Records,
+// import, and document methods use REST and return a [PineconeError] for non-success responses.
+// [ErrorInfoFrom] reads the reason from either.
 //
 // When the Client has a RetryPolicy, gRPC calls that fail with RESOURCE_EXHAUSTED or UNAVAILABLE
 // are retried on every method, writes included.
 type IndexConnection struct {
+	// NamespaceAliases manages the index's namespace aliases. It's index-wide: the connection's
+	// namespace doesn't apply to it. [Client.Index] sets it, and [IndexConnection.WithNamespace]
+	// shares it.
+	NamespaceAliases *NamespaceAliasService
+
 	namespace string
 	// additionalMetadata returns the request metadata, which holds the API key. It's a func
 	// because fmt prints a func as an address on every path, including those that skip Format,
@@ -102,13 +108,18 @@ func newIndexConnection(in newIndexParameters, dialOpts ...grpc.DialOption) (*In
 	}
 
 	dataClient := db_data_grpc.NewVectorServiceClient(conn)
+	md := metadataFunc(in.additionalMetadata)
 
 	idx := IndexConnection{
+		NamespaceAliases: &NamespaceAliasService{
+			client:             db_data_grpc.NewNamespaceAliasServiceClient(conn),
+			additionalMetadata: md,
+		},
 		namespace:          in.namespace,
 		restClient:         in.dbDataClient,
 		grpcClient:         &dataClient,
 		grpcConn:           conn,
-		additionalMetadata: metadataFunc(in.additionalMetadata),
+		additionalMetadata: md,
 	}
 	return &idx, nil
 }
@@ -209,6 +220,7 @@ func (idx *IndexConnection) Namespace() string {
 //		}
 func (idx *IndexConnection) WithNamespace(namespace string) *IndexConnection {
 	return &IndexConnection{
+		NamespaceAliases:   idx.NamespaceAliases,
 		namespace:          namespace,
 		additionalMetadata: idx.additionalMetadata,
 		restClient:         idx.restClient,
@@ -220,7 +232,9 @@ func (idx *IndexConnection) WithNamespace(namespace string) *IndexConnection {
 // UpsertVectors writes vectors into the connection's namespace, overwriting any vector with the
 // same ID. It sends a single request and does no batching; the API accepts at most 1000 vectors per
 // request, and request size is also capped. Each vector needs Values, SparseValues, or both.
-// Metadata values must be strings, numbers, booleans, or lists of strings.
+// Metadata values must be strings, numbers, booleans, or lists of strings. If the connection's
+// namespace is a namespace alias, the upsert fails with codes.AlreadyExists and
+// [ReasonNameInUseByAlias].
 //
 // Parameters:
 //   - ctx: A context.Context object controls the request's lifetime,
@@ -320,7 +334,8 @@ type UpdateVectorRequest struct {
 
 // UpdateVector updates a vector in the connection's namespace by ID. Id plus at least one of
 // Values, SparseValues, or Metadata is required. Values and SparseValues replace the stored values;
-// Metadata is merged into the stored metadata.
+// Metadata is merged into the stored metadata. If the connection's namespace is a namespace alias,
+// the request fails with codes.FailedPrecondition and [ReasonWriteToAlias].
 //
 // Returns an error if the request fails, returns nil otherwise. An ID that doesn't exist in the
 // namespace updates nothing and returns nil. A namespace that doesn't exist returns a gRPC status
@@ -418,9 +433,11 @@ type UpdateVectorsByMetadataResponse struct {
 	MatchedRecords int32 `json:"matched_records,omitempty"`
 }
 
-// UpdateVectorsByMetadata updates vectors in a Pinecone [Index] that match a metadata filter.
-// You can update metadata for all vectors that match the filter criteria, and optionally use DryRun to
-// count how many vectors would be updated without actually performing the update.
+// UpdateVectorsByMetadata updates vectors in a Pinecone [Index] that match a metadata filter. You
+// can update metadata for all vectors that match the filter criteria, and optionally use DryRun to
+// count how many vectors would be updated without actually performing the update. If the
+// connection's namespace is a namespace alias, the request fails with codes.FailedPrecondition and
+// [ReasonWriteToAlias].
 //
 // Returns a pointer to an [UpdateVectorsByMetadataResponse] object or an error if the request fails.
 // A namespace that doesn't exist returns a gRPC status error with code NotFound.
@@ -530,7 +547,8 @@ type FetchVectorsResponse struct {
 	Vectors map[string]*Vector `json:"vectors,omitempty"`
 	// Usage is the [Usage] of the request: the read units consumed and the billed egress.
 	Usage *Usage `json:"usage,omitempty"`
-	// Namespace is the namespace from which the vectors were fetched.
+	// Namespace is the namespace the vectors were fetched from: the connection's namespace, or the
+	// alias's target namespace when the connection names a namespace alias.
 	Namespace string `json:"namespace"`
 }
 
@@ -631,7 +649,8 @@ type FetchVectorsByMetadataResponse struct {
 	Vectors map[string]*Vector `json:"vectors,omitempty"`
 	// Usage is the [Usage] of the request: the read units consumed and the billed egress.
 	Usage *Usage `json:"usage,omitempty"`
-	// Namespace is the namespace from which the vectors were fetched.
+	// Namespace is the namespace the vectors were fetched from: the connection's namespace, or the
+	// alias's target namespace when the connection names a namespace alias.
 	Namespace string `json:"namespace"`
 	// Pagination holds the token for the next page, or is nil when there are no more results.
 	Pagination *Pagination `json:"pagination,omitempty"`
@@ -760,7 +779,8 @@ type ListVectorsResponse struct {
 	Usage *Usage `json:"usage,omitempty"`
 	// NextPaginationToken is the token for the next page, or nil when there are no more results.
 	NextPaginationToken *string `json:"next_pagination_token,omitempty"`
-	// Namespace is the namespace the vector IDs are listed from.
+	// Namespace is the namespace the vector IDs are listed from: the connection's namespace, or the
+	// alias's target namespace when the connection names a namespace alias.
 	Namespace string `json:"namespace"`
 }
 
@@ -893,7 +913,8 @@ type QueryVectorsResponse struct {
 	Matches []*ScoredVector `json:"matches,omitempty"`
 	// Usage is the [Usage] of the request: the read units consumed and the billed egress.
 	Usage *Usage `json:"usage,omitempty"`
-	// Namespace is the namespace from which the vectors were queried.
+	// Namespace is the namespace that served the query: the connection's namespace, or the alias's
+	// target namespace when the connection names a namespace alias.
 	Namespace string `json:"namespace"`
 }
 
@@ -1097,6 +1118,9 @@ func (idx *IndexConnection) QueryByVectorId(ctx context.Context, in *QueryByVect
 // Legacy integrated indexes require the legacy Records API. For new work, create a document index
 // with integrated embedding (a [StringField] that sets Embed or SparseEmbed) and write to it with
 // [IndexConnection.UpsertDocuments].
+//
+// If the connection's namespace is a namespace alias, the upsert fails with a [PineconeError] with
+// Code 409 and no Reason.
 //
 // Parameters:
 //   - ctx: A context.Context object controls the request's lifetime,
@@ -1403,8 +1427,10 @@ func (idx *IndexConnection) SearchRecords(ctx context.Context, in *SearchRecords
 }
 
 // DeleteVectorsById deletes vectors by ID from the connection's namespace. The delete is
-// irreversible. IDs that don't exist are ignored rather than reported as an error. The API accepts at
-// most 1000 IDs per request. Returns an error if the request fails, otherwise returns nil.
+// irreversible. IDs that don't exist are ignored rather than reported as an error. The API accepts
+// at most 1000 IDs per request. Returns an error if the request fails, otherwise returns nil. If
+// the connection's namespace is a namespace alias, the request fails with codes.FailedPrecondition
+// and [ReasonWriteToAlias].
 //
 // To target another namespace, set Namespace in [NewIndexConnParams] or use [IndexConnection.WithNamespace].
 //
@@ -1455,7 +1481,8 @@ func (idx *IndexConnection) DeleteVectorsById(ctx context.Context, ids []string)
 //
 // metadataFilter must contain at least one condition; a nil or empty filter is rejected.
 // Use [IndexConnection.DeleteAllVectorsInNamespace] to delete everything.
-// Returns an error if the request fails, otherwise returns nil.
+// Returns an error if the request fails, otherwise returns nil. If the connection's namespace is a
+// namespace alias, the request fails with codes.FailedPrecondition and [ReasonWriteToAlias].
 //
 // To target another namespace, set Namespace in [NewIndexConnParams] or use [IndexConnection.WithNamespace].
 //
@@ -1514,7 +1541,8 @@ func (idx *IndexConnection) DeleteVectorsByFilter(ctx context.Context, metadataF
 
 // DeleteAllVectorsInNamespace deletes every vector in the connection's namespace. The delete is
 // irreversible. The namespace itself remains; use [IndexConnection.DeleteNamespace] to remove it.
-// Returns an error if the request fails, otherwise returns nil.
+// Returns an error if the request fails, otherwise returns nil. If the connection's namespace is a
+// namespace alias, the request fails with codes.FailedPrecondition and [ReasonWriteToAlias].
 //
 // To target another namespace, set Namespace in [NewIndexConnParams] or use [IndexConnection.WithNamespace].
 //
@@ -1581,7 +1609,7 @@ type DescribeIndexStatsResponse struct {
 }
 
 // DescribeIndexStats returns statistics about a Pinecone [Index]. Statistics cover every namespace
-// in the index, regardless of the connection's namespace.
+// in the index, regardless of the connection's namespace. Namespace aliases aren't listed.
 //
 // Returns a pointer to a [DescribeIndexStatsResponse] object or an error if the request fails.
 //
@@ -2012,7 +2040,9 @@ type CreateNamespaceParams struct {
 	Schema *MetadataSchema
 }
 
-// CreateNamespace creates a new namespace within a serverless index.
+// CreateNamespace creates a new namespace within a serverless index. Namespaces and namespace
+// aliases share one set of names: a name an alias holds fails with codes.AlreadyExists and
+// [ReasonNameInUseByAlias].
 //
 // Returns a pointer to a [NamespaceDescription] object or an error if the request fails.
 //
@@ -2070,7 +2100,9 @@ func (idx *IndexConnection) CreateNamespace(ctx context.Context, in *CreateNames
 
 // DescribeNamespace describes a namespace within a serverless index. The namespace argument is used
 // as given; the connection's own namespace is ignored. Pass "" or "__default__" for the default
-// namespace. Use [IndexConnection.ListNamespaces] to describe many namespaces.
+// namespace. Use [IndexConnection.ListNamespaces] to describe many namespaces. Naming a namespace
+// alias fails with codes.FailedPrecondition and [ReasonNamespaceOperationOnAlias]; use
+// [NamespaceAliasService.Describe] instead.
 //
 // Returns a pointer to a [NamespaceDescription] object or an error if the request fails.
 //
@@ -2136,7 +2168,8 @@ type ListNamespacesParams struct {
 	Prefix *string
 }
 
-// ListNamespaces lists namespaces within a serverless index.
+// ListNamespaces lists namespaces within a serverless index. It never lists namespace aliases; use
+// [NamespaceAliasService.List] for those.
 //
 // Returns a pointer to a [ListNamespacesResponse] object or an error if the request fails.
 //
@@ -2196,6 +2229,11 @@ func (idx *IndexConnection) ListNamespaces(ctx context.Context, in *ListNamespac
 // delete is irreversible. The namespace argument is used as given; the connection's own namespace is
 // ignored. Pass "" or "__default__" for the default namespace. To empty a namespace but keep it, use
 // [IndexConnection.DeleteAllVectorsInNamespace].
+//
+// While a namespace alias resolves to the namespace, the delete fails with codes.FailedPrecondition
+// and [ReasonNamespaceTargetedByAlias]; repoint or delete those aliases first, finding them with
+// [NamespaceAliasService.List] and TargetNamespace. Naming an alias fails with
+// [ReasonNamespaceOperationOnAlias].
 //
 // Returns an error if the request fails.
 //
@@ -2309,10 +2347,14 @@ func metadataFunc(md map[string]string) func() map[string]string {
 }
 
 func (idx *IndexConnection) akCtx(ctx context.Context) context.Context {
+	return withOutgoingMetadata(ctx, idx.additionalMetadata)
+}
+
+func withOutgoingMetadata(ctx context.Context, md func() map[string]string) context.Context {
 	newMetadata := []string{}
 
-	if idx.additionalMetadata != nil {
-		for key, value := range idx.additionalMetadata() {
+	if md != nil {
+		for key, value := range md() {
 			newMetadata = append(newMetadata, key, value)
 		}
 	}
@@ -2659,6 +2701,9 @@ func (idx *IndexConnection) documentsRequest(ctx context.Context, operation stri
 // Pinecone embeds it with the field's model; a vector supplied for such a field is rejected. To
 // write to a legacy integrated index, use [IndexConnection.UpsertRecords] (legacy Records API).
 //
+// If the connection's namespace is a namespace alias, the upsert fails with a [PineconeError] with
+// Code 409 and no Reason.
+//
 // Returns an [UpsertDocumentsResponse] whose UpsertedCount is the number of documents accepted for
 // upsert and whose Usage reports the tokens embedded, if any, or an error.
 //
@@ -2840,6 +2885,9 @@ func (idx *IndexConnection) FetchDocuments(ctx context.Context, in *FetchDocumen
 // or all at once. Exactly one of Ids, Filter, or DeleteAll must be provided; see
 // [DeleteDocumentsRequest]. The delete is applied asynchronously.
 //
+// If the connection's namespace is a namespace alias, the delete fails with a [PineconeError] with
+// Code 412 and no Reason.
+//
 // Example:
 //
 //	    _, err := idxConnection.DeleteDocuments(ctx, &pinecone.DeleteDocumentsRequest{
@@ -2895,6 +2943,9 @@ func (idx *IndexConnection) DeleteDocuments(ctx context.Context, in *DeleteDocum
 // Per-document updates are limited to 1000 documents, or 96 when the index schema declares a
 // [StringField] with Embed or SparseEmbed; text written to such a field is embedded, and Usage on
 // the response reports the tokens embedded.
+//
+// If the connection's namespace is a namespace alias, the update fails with a [PineconeError] with
+// Code 412 and no Reason.
 //
 // Example:
 //

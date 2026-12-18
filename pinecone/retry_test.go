@@ -215,6 +215,7 @@ func TestBuildRetryServiceConfigUnit(t *testing.T) {
 	assert.Contains(t, cfg, "RESOURCE_EXHAUSTED")
 	assert.Contains(t, cfg, "UNAVAILABLE")
 	assert.Contains(t, cfg, `"service": "VectorService"`)
+	assert.Contains(t, cfg, `"service": "NamespaceAliasService"`)
 }
 
 func TestRetryDialOptionsUnit(t *testing.T) {

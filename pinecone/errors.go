@@ -1,8 +1,13 @@
 package pinecone
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
+
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
+	"google.golang.org/grpc/status"
 )
 
 // PineconeError is the error returned when a Pinecone REST API request (control plane, admin,
@@ -11,8 +16,8 @@ import (
 //
 // Data-plane calls made over gRPC (vector upsert, query, fetch, update, delete, stats, and namespace
 // operations) return gRPC status errors instead; inspect them with status.Code(err) from
-// google.golang.org/grpc/status. Network and response-decoding failures are returned as plain
-// errors.
+// google.golang.org/grpc/status. [ErrorInfoFrom] reads the reason from either kind of error.
+// Network and response-decoding failures are returned as plain errors.
 type PineconeError struct {
 	// Code is the HTTP status code of the response.
 	Code int
@@ -113,6 +118,123 @@ const (
 	// doesn't use the feature, or contact support to enable it. [ErrorDetails].Feature names it.
 	ReasonFeatureNotEnabled = "FEATURE_NOT_ENABLED"
 )
+
+// Reasons the 2026-10 API documents for namespace aliases, read with [ErrorInfoFrom]. New reasons
+// may be added: treat a value you don't recognize as if there were no reason, and act on the gRPC
+// status code.
+const (
+	// ReasonAliasAlreadyExists is the reason, with codes.AlreadyExists, when
+	// [NamespaceAliasService.Create] names an alias that already exists. [ErrorInfo].Metadata
+	// "target_namespace" names its current target.
+	ReasonAliasAlreadyExists = "ALIAS_ALREADY_EXISTS"
+	// ReasonNameInUseByNamespace is the reason, with codes.AlreadyExists, when
+	// [NamespaceAliasService.Create] names an alias with the name of an existing namespace.
+	ReasonNameInUseByNamespace = "NAME_IN_USE_BY_NAMESPACE"
+	// ReasonAliasNameInvalid is the reason, with codes.InvalidArgument, when an alias name breaks the
+	// naming rules on [CreateNamespaceAliasParams].Name.
+	ReasonAliasNameInvalid = "ALIAS_NAME_INVALID"
+	// ReasonTargetNamespaceRequired is the reason, with codes.InvalidArgument, when a create or update
+	// of an alias has an empty TargetNamespace.
+	ReasonTargetNamespaceRequired = "TARGET_NAMESPACE_REQUIRED"
+	// ReasonTargetNamespaceNotFound is the reason, with codes.FailedPrecondition, when a create or
+	// update of an alias names a target namespace that doesn't exist.
+	ReasonTargetNamespaceNotFound = "TARGET_NAMESPACE_NOT_FOUND"
+	// ReasonTargetNamespaceNotActive is the reason, with codes.FailedPrecondition, when a create or
+	// update of an alias names a target namespace that isn't active yet. The same request succeeds
+	// once it is.
+	ReasonTargetNamespaceNotActive = "TARGET_NAMESPACE_NOT_ACTIVE"
+	// ReasonTargetIsAlias is the reason, with codes.FailedPrecondition, when a create or update of an
+	// alias names another alias as its target.
+	ReasonTargetIsAlias = "TARGET_IS_ALIAS"
+	// ReasonAliasesPerIndexExceeded is the reason, with codes.FailedPrecondition, when
+	// [NamespaceAliasService.Create] would take the index over its alias limit.
+	ReasonAliasesPerIndexExceeded = "ALIASES_PER_INDEX_EXCEEDED"
+	// ReasonWriteToAlias is the reason, with codes.FailedPrecondition, when a vector update or delete
+	// names an alias.
+	ReasonWriteToAlias = "WRITE_TO_ALIAS"
+	// ReasonNameInUseByAlias is the reason, with codes.AlreadyExists, when
+	// [IndexConnection.CreateNamespace], or a vector upsert that would create a namespace, uses the
+	// name of an alias.
+	ReasonNameInUseByAlias = "NAME_IN_USE_BY_ALIAS"
+	// ReasonNamespaceOperationOnAlias is the reason, with codes.FailedPrecondition, when
+	// [IndexConnection.DescribeNamespace] or [IndexConnection.DeleteNamespace] names an alias. Use
+	// [NamespaceAliasService.Describe] or [NamespaceAliasService.Delete].
+	ReasonNamespaceOperationOnAlias = "NAMESPACE_OPERATION_ON_ALIAS"
+	// ReasonNamespaceTargetedByAlias is the reason, with codes.FailedPrecondition, when
+	// [IndexConnection.DeleteNamespace] names a namespace that an alias resolves to.
+	ReasonNamespaceTargetedByAlias = "NAMESPACE_TARGETED_BY_ALIAS"
+)
+
+// ErrorInfo is the reason an API error names, and the facts that go with it. [ErrorInfoFrom]
+// returns it for an error from any SDK method, whichever transport the method uses.
+type ErrorInfo struct {
+	// Reason is the exact cause of the error, such as [ReasonAliasAlreadyExists]. New reasons may be
+	// added: treat a value you don't recognize as if there were no reason.
+	Reason string
+	// Metadata holds the facts the reason documents, such as "target_namespace" for
+	// [ReasonAliasAlreadyExists], or is nil when there are none. Ignore keys you don't recognize.
+	Metadata map[string]string
+}
+
+// ErrorInfoFrom returns the reason and metadata of an API error, or false when err names no
+// reason. It reads a gRPC status error, from the first google.rpc.ErrorInfo in its details, or a
+// [PineconeError], from its Reason and [PineconeError.Details]; non-string detail values are given
+// as JSON text. It looks through wrapped errors.
+//
+// Example:
+//
+//	err := idxConnection.DeleteNamespace(ctx, "catalog-v1")
+//	if info, ok := pinecone.ErrorInfoFrom(err); ok && info.Reason == pinecone.ReasonNamespaceTargetedByAlias {
+//		fmt.Println("repoint or delete the aliases that point to this namespace first")
+//	}
+func ErrorInfoFrom(err error) (*ErrorInfo, bool) {
+	if err == nil {
+		return nil, false
+	}
+	var pcErr *PineconeError
+	if errors.As(err, &pcErr) {
+		if pcErr.Reason == "" {
+			return nil, false
+		}
+		return &ErrorInfo{Reason: pcErr.Reason, Metadata: stringMetadata(pcErr.details)}, true
+	}
+	st, ok := status.FromError(err)
+	if !ok {
+		return nil, false
+	}
+	for _, d := range st.Details() {
+		info, ok := d.(*errdetails.ErrorInfo)
+		if !ok || info.GetReason() == "" {
+			continue
+		}
+		var md map[string]string
+		if len(info.GetMetadata()) > 0 {
+			md = make(map[string]string, len(info.GetMetadata()))
+			for k, v := range info.GetMetadata() {
+				md[k] = v
+			}
+		}
+		return &ErrorInfo{Reason: info.GetReason(), Metadata: md}, true
+	}
+	return nil, false
+}
+
+func stringMetadata(details *map[string]any) map[string]string {
+	if details == nil || len(*details) == 0 {
+		return nil
+	}
+	md := make(map[string]string, len(*details))
+	for k, v := range *details {
+		if s, ok := v.(string); ok {
+			md[k] = s
+			continue
+		}
+		if b, err := json.Marshal(v); err == nil {
+			md[k] = string(b)
+		}
+	}
+	return md
+}
 
 // ErrorDetails is a typed view of the keys the API documents for [PineconeError.Details]. Each
 // field is nil when its key is absent or its value isn't of the documented type. Which keys are set

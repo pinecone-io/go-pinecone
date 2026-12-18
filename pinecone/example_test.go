@@ -489,3 +489,56 @@ func ExampleIndexConnection_SearchDocuments_rankFusion() {
 		}
 	}
 }
+
+// ExampleNamespaceAliasService_Update serves reads from a stable alias name, then moves every
+// reader to a rebuilt namespace at once by repointing the alias.
+func ExampleNamespaceAliasService_Update() {
+	ctx := context.Background()
+
+	// Reads the API key from the PINECONE_API_KEY environment variable.
+	pc, err := pinecone.NewClient(pinecone.NewClientParams{})
+	if err != nil {
+		log.Fatalf("Failed to create Client: %v", err)
+	}
+
+	idx, err := pc.DescribeIndex(ctx, "products-index")
+	if err != nil {
+		log.Fatalf("Failed to describe index: %v", err)
+	}
+	idxConnection, err := pc.Index(pinecone.NewIndexConnParams{Host: idx.Host})
+	if err != nil {
+		log.Fatalf("Failed to create IndexConnection: %v", err)
+	}
+	defer idxConnection.Close()
+
+	// Point the alias at the current namespace. Rerunning this is safe: an alias that already
+	// points at the same namespace is left as it is.
+	_, err = idxConnection.NamespaceAliases.Create(ctx, &pinecone.CreateNamespaceAliasParams{
+		Name:            "products",
+		TargetNamespace: "catalog-v1",
+	})
+	if info, ok := pinecone.ErrorInfoFrom(err); ok && info.Reason == pinecone.ReasonAliasAlreadyExists &&
+		info.Metadata["target_namespace"] == "catalog-v1" {
+		err = nil
+	}
+	if err != nil {
+		log.Fatalf("Failed to create namespace alias: %v", err)
+	}
+
+	// Readers name the alias, not the namespace.
+	readers := idxConnection.WithNamespace("products")
+	res, err := readers.FetchVectors(ctx, []string{"sku-1"})
+	if err != nil {
+		log.Fatalf("Failed to fetch: %v", err)
+	}
+	fmt.Println("served by", res.Namespace)
+
+	// After writing a rebuilt catalog to "catalog-v2", move every reader to it at once.
+	alias, err := idxConnection.NamespaceAliases.Update(ctx, "products", &pinecone.UpdateNamespaceAliasParams{
+		TargetNamespace: "catalog-v2",
+	})
+	if err != nil {
+		log.Fatalf("Failed to repoint namespace alias: %v", err)
+	}
+	fmt.Printf("%s now points to %s\n", alias.Name, alias.TargetNamespace)
+}

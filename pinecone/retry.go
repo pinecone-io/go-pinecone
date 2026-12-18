@@ -30,8 +30,9 @@ import (
 // computed backoff, capped at MaxDelay. A REST data-plane 2xx response that carries an error in its
 // grpc-status header is never retried, even when the SDK reports it as a 503 or 429.
 //
-// gRPC data-plane calls (upsert, query, fetch, update, delete, stats, and namespaces) are retried on
-// RESOURCE_EXHAUSTED and UNAVAILABLE regardless of method, so a retried write may be applied twice.
+// gRPC data-plane calls (upsert, query, fetch, update, delete, stats, namespaces, and namespace
+// aliases) are retried on RESOURCE_EXHAUSTED and UNAVAILABLE regardless of method, so a retried
+// write may be applied twice.
 // gRPC retries don't consult Retry-After or the error's reason.
 type RetryPolicy struct {
 	// MaxRetries is the number of retries after the initial attempt. 0 disables retries.
@@ -299,8 +300,8 @@ func RetryDialOptions(policy *RetryPolicy) []grpc.DialOption {
 	}
 }
 
-// buildRetryServiceConfig renders a gRPC service config for the VectorService, or ""
-// if the policy allows fewer than 2 attempts (retries disabled).
+// buildRetryServiceConfig renders a gRPC service config for the VectorService and
+// NamespaceAliasService, or "" if the policy allows fewer than 2 attempts (retries disabled).
 func buildRetryServiceConfig(policy *RetryPolicy) string {
 	attempts := policy.MaxRetries + 1
 	if attempts < 2 {
@@ -308,7 +309,7 @@ func buildRetryServiceConfig(policy *RetryPolicy) string {
 	}
 	return fmt.Sprintf(`{
   "methodConfig": [{
-    "name": [{"service": "VectorService"}],
+    "name": [{"service": "VectorService"}, {"service": "NamespaceAliasService"}],
     "retryPolicy": {
       "MaxAttempts": %d,
       "InitialBackoff": "%s",

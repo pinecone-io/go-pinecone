@@ -1295,7 +1295,8 @@ func (m DocumentMatch) MarshalJSON() ([]byte, error) {
 type SearchDocumentsResponse struct {
 	// Matches are the matching documents, ordered from most to least similar.
 	Matches []DocumentMatch `json:"matches"`
-	// Namespace is the namespace that was searched.
+	// Namespace is the namespace that served the search: the connection's namespace, or the alias's
+	// target namespace when the connection names a namespace alias.
 	Namespace string `json:"namespace"`
 	// Usage is the [DocumentUsage] consumed by the search, including EmbedTotalTokens when the
 	// search embedded query text.
@@ -1325,7 +1326,8 @@ type FetchDocumentsRequest struct {
 type FetchDocumentsResponse struct {
 	// Documents maps each document ID to the fetched [Document].
 	Documents map[string]Document `json:"documents"`
-	// Namespace is the namespace the documents were fetched from.
+	// Namespace is the namespace the documents were fetched from: the connection's namespace, or the
+	// alias's target namespace when the connection names a namespace alias.
 	Namespace string `json:"namespace"`
 	// Pagination holds the token for the next page of a fetch by Filter, or is nil when there are no more results.
 	Pagination *Pagination `json:"pagination,omitempty"`
@@ -1405,7 +1407,8 @@ type ListedDocument struct {
 type ListDocumentsResponse struct {
 	// Documents are the listed documents, in sorted order by ID.
 	Documents []ListedDocument `json:"documents"`
-	// Namespace is the namespace the documents were listed from.
+	// Namespace is the namespace the documents were listed from: the connection's namespace, or the
+	// alias's target namespace when the connection names a namespace alias.
 	Namespace string `json:"namespace"`
 	// Pagination holds the token for the next page, or is nil when there are no more results.
 	Pagination *Pagination `json:"pagination,omitempty"`
