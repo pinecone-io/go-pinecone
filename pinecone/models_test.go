@@ -776,6 +776,44 @@ func TestDocumentMatchUnmarshalClauses(t *testing.T) {
 	}
 }
 
+func TestDocumentMatchMarshalRoundTrip(t *testing.T) {
+	tests := []struct {
+		name  string
+		match DocumentMatch
+		want  string
+	}{
+		{
+			name:  "fields are flattened",
+			match: DocumentMatch{Id: "doc-1", Score: ptr(float32(0.5)), Fields: map[string]interface{}{"genre": "drama", "year": float64(1999)}},
+			want:  `{"_id": "doc-1", "_score": 0.5, "genre": "drama", "year": 1999}`,
+		},
+		{
+			name:  "clause scores and a nil score",
+			match: DocumentMatch{Id: "doc-1", ClauseScores: []DocumentClauseScore{{}, {Rank: ptr(int32(2)), Score: ptr(float32(1.5))}}},
+			want:  `{"_id": "doc-1", "_score": null, "_clauses": [{}, {"rank": 2, "score": 1.5}]}`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			encoded, err := json.Marshal(tt.match)
+			require.NoError(t, err)
+			assert.JSONEq(t, tt.want, string(encoded))
+
+			var decoded DocumentMatch
+			require.NoError(t, json.Unmarshal(encoded, &decoded))
+			assert.Equal(t, tt.match, decoded)
+		})
+	}
+
+	var res SearchDocumentsResponse
+	require.NoError(t, json.Unmarshal([]byte(`{"matches": [{"_id": "a", "_score": 0.1, "genre": "drama"}], "namespace": "ns", "usage": {"read_units": 1}}`), &res))
+	encoded, err := json.Marshal(res)
+	require.NoError(t, err)
+	var again SearchDocumentsResponse
+	require.NoError(t, json.Unmarshal(encoded, &again))
+	assert.Equal(t, res, again, "a response survives encoding and decoding")
+}
+
 func TestDocumentMatchUnmarshalIntoReusedResponse(t *testing.T) {
 	var res SearchDocumentsResponse
 	require.NoError(t, json.Unmarshal([]byte(`{"matches": [{"_id": "a", "_score": 0.1, "_clauses": [{"rank": 1, "score": 2}], "genre": "drama"}]}`), &res))

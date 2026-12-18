@@ -2133,9 +2133,9 @@ func TestDataPlaneWireUnit(t *testing.T) {
 			}},
 		},
 		{
-			// A zero weight must reach the API, which rejects it by name, rather than being dropped
-			// by omitempty and silently becoming the default weight of 1.
-			name:      "SearchDocuments fusion sends a zero weight instead of the default",
+			// A zero weight is rejected before sending, rather than being dropped by omitempty and
+			// silently becoming the default weight of 1.
+			name:      "SearchDocuments fusion rejects a zero weight instead of sending the default",
 			namespace: "articles",
 			status:    http.StatusOK,
 			response:  `{"matches": [], "namespace": "articles", "usage": {"read_units": 1}}`,
@@ -2155,20 +2155,9 @@ func TestDataPlaneWireUnit(t *testing.T) {
 						},
 					},
 				})
-				require.NoError(t, err)
+				require.ErrorContains(t, err, `Fusion.Clauses["title"].Weight must be a finite number greater than 0, got 0`)
 			},
-			want: []wantRequest{{
-				method: http.MethodPost,
-				path:   "/namespaces/articles/documents/search",
-				body: `{
-					"top_k": 5,
-					"score_by": [
-						{"type": "text", "fields": ["title"], "query": "shoes", "alias": "title"},
-						{"type": "text", "fields": ["body"], "query": "shoes", "alias": "body"}
-					],
-					"fusion": {"type": "rrf", "window": 100, "clauses": {"title": {"weight": 0}, "body": {"weight": 1}}}
-				}`,
-			}},
+			want: []wantRequest{},
 		},
 		{
 			// Without Fusion, the SDK rejects only a known vector type next to other methods. Aliases

@@ -1316,6 +1316,43 @@ func TestValidateDocumentFusionUnit(t *testing.T) {
 			}},
 			wantErr: `Fusion.Clauses["alpha"].Weight must be a finite number greater than 0, got +Inf`,
 		},
+		{
+			name:   "largest accepted windows",
+			fusion: DocumentFusion{Type: DocumentFusionTypeRRF, Window: ptr(int32(10000))},
+		},
+		{
+			name:    "window above 10,000",
+			fusion:  DocumentFusion{Type: DocumentFusionTypeRRF, Window: ptr(int32(10001))},
+			wantErr: "Fusion.Window must be at most 10000, got 10001",
+		},
+		{
+			name: "clause window above 10,000",
+			fusion: DocumentFusion{Type: DocumentFusionTypeRRF, Clauses: map[string]DocumentFusionClause{
+				"lexical": {Window: ptr(int32(10000))}, "semantic": {Window: ptr(int32(10001))},
+			}},
+			wantErr: `Fusion.Clauses["semantic"].Window must be at most 10000, got 10001`,
+		},
+		{
+			name: "zero weight",
+			fusion: DocumentFusion{Type: DocumentFusionTypeRRF, Clauses: map[string]DocumentFusionClause{
+				"lexical": {Weight: ptr(float32(1))}, "semantic": {Weight: ptr(float32(0))},
+			}},
+			wantErr: `Fusion.Clauses["semantic"].Weight must be a finite number greater than 0, got 0`,
+		},
+		{
+			name: "negative weight",
+			fusion: DocumentFusion{Type: DocumentFusionTypeRRF, Clauses: map[string]DocumentFusionClause{
+				"lexical": {Weight: ptr(float32(-1))}, "semantic": {Weight: ptr(float32(1))},
+			}},
+			wantErr: `Fusion.Clauses["lexical"].Weight must be a finite number greater than 0, got -1`,
+		},
+		{
+			name: "empty clause key",
+			fusion: DocumentFusion{Type: DocumentFusionTypeRRF, Clauses: map[string]DocumentFusionClause{
+				"": {Weight: ptr(float32(1))},
+			}},
+			wantErr: `Fusion.Clauses has an empty key ""; key each entry by the Alias of a method in ScoreBy`,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

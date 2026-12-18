@@ -96,8 +96,11 @@ func isVectorScoringType(scoringType string) bool {
 	return false
 }
 
+const maxDocumentFusionWindow = 10000
+
 // validateDocumentFusion rejects fusion settings that no index accepts: a missing Type, a window
-// below topK, a rank constant below 1, and a non-finite weight (which isn't valid JSON). The API
+// outside TopK to 10,000, a rank constant below 1, a weight that isn't a finite number greater than
+// 0, and an empty Clauses key, which can't name a method because an empty Alias isn't sent. The API
 // checks every other fusion rule, including the limits configured per index.
 func validateDocumentFusion(fusion *DocumentFusion, topK int32) error {
 	if fusion.Type == "" {
@@ -109,18 +112,27 @@ func validateDocumentFusion(fusion *DocumentFusion, topK int32) error {
 	if fusion.Window != nil && *fusion.Window < topK {
 		return fmt.Errorf("Fusion.Window must be at least TopK (%d), got %d; leave it nil to let Pinecone choose", topK, *fusion.Window)
 	}
+	if fusion.Window != nil && *fusion.Window > maxDocumentFusionWindow {
+		return fmt.Errorf("Fusion.Window must be at most %d, got %d; leave it nil to let Pinecone choose", maxDocumentFusionWindow, *fusion.Window)
+	}
 	aliases := make([]string, 0, len(fusion.Clauses))
 	for alias := range fusion.Clauses {
 		aliases = append(aliases, alias)
 	}
 	sort.Strings(aliases)
 	for _, alias := range aliases {
+		if alias == "" {
+			return fmt.Errorf(`Fusion.Clauses has an empty key ""; key each entry by the Alias of a method in ScoreBy`)
+		}
 		clause := fusion.Clauses[alias]
-		if clause.Weight != nil && (math.IsNaN(float64(*clause.Weight)) || math.IsInf(float64(*clause.Weight), 0)) {
+		if clause.Weight != nil && !(*clause.Weight > 0 && !math.IsInf(float64(*clause.Weight), 1)) {
 			return fmt.Errorf("Fusion.Clauses[%q].Weight must be a finite number greater than 0, got %v", alias, *clause.Weight)
 		}
 		if clause.Window != nil && *clause.Window < topK {
 			return fmt.Errorf("Fusion.Clauses[%q].Window must be at least TopK (%d), got %d", alias, topK, *clause.Window)
+		}
+		if clause.Window != nil && *clause.Window > maxDocumentFusionWindow {
+			return fmt.Errorf("Fusion.Clauses[%q].Window must be at most %d, got %d", alias, maxDocumentFusionWindow, *clause.Window)
 		}
 	}
 	return nil

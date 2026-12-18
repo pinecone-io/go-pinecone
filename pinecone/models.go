@@ -1276,6 +1276,21 @@ func (m *DocumentMatch) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// MarshalJSON encodes the [DocumentMatch] in the wire format UnmarshalJSON reads: Fields flattened
+// alongside "_id", "_score", and "_clauses".
+func (m DocumentMatch) MarshalJSON() ([]byte, error) {
+	out := make(map[string]interface{}, len(m.Fields)+3)
+	for key, value := range m.Fields {
+		out[key] = value
+	}
+	out["_id"] = m.Id
+	out["_score"] = m.Score
+	if m.ClauseScores != nil {
+		out["_clauses"] = m.ClauseScores
+	}
+	return json.Marshal(out)
+}
+
 // SearchDocumentsResponse is returned by [IndexConnection.SearchDocuments].
 type SearchDocumentsResponse struct {
 	// Matches are the matching documents, ordered from most to least similar.
